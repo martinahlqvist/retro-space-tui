@@ -269,7 +269,7 @@ pub fn graph(
                 }
                 continue;
             }
-            let color = if x + 1 == area.width { WHITE } else { GREEN };
+            let color = if x + 1 == area.width { WHITE } else { GRAPH };
             let c = char::from_u32(0x2800 + dots).unwrap_or(' ');
             put(buf, area, x, y, c.encode_utf8(&mut [0; 4]), fg(color));
         }
