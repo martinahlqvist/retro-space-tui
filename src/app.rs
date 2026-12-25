@@ -7,12 +7,14 @@ use std::{
 
 use crate::{
     collect::{Process, Snapshot},
+    connections::Connections,
     journal::{LogLine, WARNING},
 };
 
 /// Two samples per character cell, enough for a graph 500 cells wide.
 const HISTORY: usize = 1000;
 const LOG_LINES: usize = 500;
+const SWEEP_SECONDS: f64 = 6.0;
 /// Readings older than this are reported as lost instead of shown as current.
 const STALE: Duration = Duration::from_secs(4);
 
@@ -25,10 +27,11 @@ pub enum Panel {
     Storage,
     Processes,
     Log,
+    Connections,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 7] = [
+    pub const ALL: [Panel; 8] = [
         Panel::Processor,
         Panel::Graphics,
         Panel::Memory,
@@ -36,6 +39,7 @@ impl Panel {
         Panel::Storage,
         Panel::Processes,
         Panel::Log,
+        Panel::Connections,
     ];
 
     pub fn number(self) -> usize {
@@ -87,6 +91,7 @@ pub enum Message {
         listed: bool,
     },
     LogEnded,
+    Connections(Connections),
     /// Names of failed services, `None` if they could not be read.
     Failed(Option<Vec<String>>),
 }
@@ -119,6 +124,7 @@ pub struct App {
     pub only_warnings: bool,
     pub log_ended: bool,
     pub failed: Option<Vec<String>>,
+    pub connections: Option<Connections>,
     pub focus: Option<Panel>,
     pub sort: Sort,
     pub blinking: bool,
@@ -141,6 +147,7 @@ impl App {
             only_warnings: false,
             log_ended: false,
             failed: None,
+            connections: None,
             focus: None,
             sort: Sort::Load,
             blinking: true,
@@ -163,6 +170,7 @@ impl App {
                 self.last_log = Instant::now();
             }
             Message::LogEnded => self.log_ended = true,
+            Message::Connections(c) => self.connections = Some(c),
             Message::Failed(failed) => {
                 self.failed = failed;
                 self.refresh_alarms();
@@ -242,6 +250,12 @@ impl App {
     /// Alternates once per half second. Always lit when blinking is turned off.
     pub fn blink(&self) -> bool {
         !self.blinking || (self.started.elapsed().as_millis() / 500).is_multiple_of(2)
+    }
+
+    /// Where the radar beam points, as part of a turn. It stands still with the other lights.
+    pub fn sweep(&self) -> Option<f64> {
+        self.blinking
+            .then(|| (self.started.elapsed().as_secs_f64() / SWEEP_SECONDS).fract())
     }
 
     /// Twice as fast, for activity lamps.

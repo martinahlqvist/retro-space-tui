@@ -33,6 +33,17 @@ pub fn put_right(buf: &mut Buffer, area: Rect, min: u16, y: u16, text: &str, sty
     }
 }
 
+/// The text, or its beginning and an ellipsis if it does not fit from `x` in `width`.
+pub fn cut(text: &str, width: u16, x: u16) -> String {
+    let room = usize::from(width.saturating_sub(x));
+    if text.chars().count() <= room {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(room.saturating_sub(1)).collect();
+    short.push('…');
+    short
+}
+
 /// Hands out rows from the top or bottom of a panel until there are none left.
 pub struct Rows(pub Rect);
 
@@ -319,6 +330,12 @@ mod tests {
         let top: String = (0..50).map(|x| buf[(x, 0)].symbol()).collect();
         assert!(top.contains(" GEFORCE RTX 2060 "), "{top}");
         assert!(!top.contains("NVIDIA"), "{top}");
+    }
+
+    #[test]
+    fn cut_text_ends_with_an_ellipsis() {
+        assert_eq!(cut("abcdef", 10, 4), "abcdef");
+        assert_eq!(cut("abcdefg", 10, 4), "abcde…");
     }
 
     #[test]

@@ -24,6 +24,7 @@ Install to `~/.cargo/bin` with `cargo install --path .`
 | `5` | Internal storage | space on local file systems, reads, writes, temperature |
 | `6` | Processes | name, user, memory and load per process |
 | `7` | System log | the systemd journal since boot, and failed services |
+| `8` | Connections | radar of the machines you have open TCP connections to |
 
 A number key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
 on or off and `q` quits.
@@ -36,6 +37,13 @@ thread as 100 %. A process that just started has a blinking lamp.
 harmless errors are common. A failed service on the other hand sets the status to
 `CAUTION`. Without membership in the group `systemd-journal`, `adm` or `wheel` you
 only see your own messages.
+
+On the radar the distance from the middle is the response time, with rings at 1, 10,
+100 and 1000 ms. The direction has no meaning but is always the same for the same
+address. Each machine keeps its letter while connected, and a new one blinks for ten
+seconds. The program sends nothing: the kernel measures the response time itself, and
+it is read with `ss` from iproute2. If that is not possible the machines are placed
+outside the rings. That happens after a kernel upgrade, until the next restart.
 
 The status at the bottom left is `NORMAL`, `CAUTION` or `WARNING`. The limits are
 constants in `src/app.rs`.

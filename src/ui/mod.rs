@@ -1,5 +1,6 @@
 mod layout;
 mod panels;
+mod radar;
 mod theme;
 mod widgets;
 
@@ -117,7 +118,7 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel]) {
     let panel = if app.focus.is_some() {
         "0 ALL PANELS"
     } else {
-        "1-7 PANEL"
+        "1-8 PANEL"
     };
     // In order of importance, as many as there is room for.
     let hidden = format!("{} HIDDEN", Panel::ALL.len() - shown.len());
@@ -162,7 +163,12 @@ fn uptime(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::Message, collect::*, journal::LogLine};
+    use crate::{
+        app::Message,
+        collect::*,
+        connections::{Connections, Peer},
+        journal::LogLine,
+    };
 
     fn app(hot: bool) -> App {
         let mut app = App::new();
@@ -219,6 +225,19 @@ mod tests {
                 listed: false,
             });
         }
+        app.handle(Message::Connections(Connections {
+            local: 3,
+            peers: (0..40)
+                .map(|i| Peer {
+                    addr: [10, 0, 9, i].into(),
+                    letter: (i < 26).then_some(char::from(b'A' + i % 26)),
+                    program: "a-long-program".into(),
+                    count: usize::from(i),
+                    rtt: (!hot).then_some(f64::from(i) * 9.0),
+                    since: hot.then(std::time::Instant::now),
+                })
+                .collect(),
+        }));
         if hot {
             app.handle(Message::Failed(Some(vec!["broken.service".into(); 9])));
             app.handle(Message::LogEnded);
@@ -288,6 +307,11 @@ mod tests {
     }
 
     #[test]
+    fn no_size_panics_connections() {
+        draw_all_sizes(Some(Panel::Connections));
+    }
+
+    #[test]
     fn alarms_are_named_at_every_ordinary_size() {
         let app = app(true);
         for (w, h) in [(40, 10), (80, 24), (120, 35), (200, 60)] {
@@ -308,6 +332,7 @@ mod tests {
             "INTERNAL STORAGE",
             "PROCESSES",
             "SYSTEM LOG",
+            "CONNECTIONS",
         ] {
             assert!(screen.contains(title), "{title}");
         }

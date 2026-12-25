@@ -1,5 +1,6 @@
 mod app;
 mod collect;
+mod connections;
 mod journal;
 mod ui;
 
@@ -23,7 +24,7 @@ System monitor with the look of a 1970s science fiction terminal.
 Usage: retro-space-tui [--help | --version]
 
 Keys:
-  1-7       show one panel in full (same key again: back)
+  1-8       show one panel in full (same key again: back)
   0, Esc    show all panels
   s         sort processes by load or by memory
   l         log: all messages or only warnings and errors
@@ -51,6 +52,7 @@ fn main() -> std::io::Result<()> {
     let (tx, rx) = mpsc::channel();
     let _follower = journal::follow(tx.clone());
     journal::watch_services(tx.clone());
+    connections::watch(tx.clone());
     thread::spawn(move || {
         let mut collector = Collector::new();
         // A short first interval gives real rates almost at once.

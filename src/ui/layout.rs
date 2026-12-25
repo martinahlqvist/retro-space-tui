@@ -10,6 +10,8 @@ const TWO_COLUMNS: u16 = 100;
 const THREE_COLUMNS: u16 = 150;
 /// Height between header and footer from which several columns also show the log.
 const LOG_FROM: u16 = 34;
+/// Below this two columns leave the connections out, they would crowd the graphs.
+const RADAR_FROM: u16 = 48;
 const LOG_HEIGHT: (u16, u16) = (7, 20);
 
 pub fn is_compact(area: Rect) -> bool {
@@ -26,6 +28,7 @@ fn size(panel: Panel) -> (u16, u16) {
         Panel::Storage => (5, 2),
         Panel::Processes => (6, 4),
         Panel::Log => (6, 4),
+        Panel::Connections => (8, 6),
     }
 }
 
@@ -36,8 +39,13 @@ pub fn arrange(width: u16, body: Rect) -> Vec<(Panel, Rect)> {
     let columns: &[&[Panel]] = if width >= THREE_COLUMNS {
         &[
             &[Processor, Processes],
-            &[Graphics, Memory],
-            &[Network, Storage],
+            &[Graphics, Memory, Storage],
+            &[Network, Connections],
+        ]
+    } else if width >= TWO_COLUMNS && body.height >= RADAR_FROM {
+        &[
+            &[Processor, Memory, Processes],
+            &[Graphics, Network, Storage, Connections],
         ]
     } else if width >= TWO_COLUMNS {
         &[
@@ -46,7 +54,14 @@ pub fn arrange(width: u16, body: Rect) -> Vec<(Panel, Rect)> {
         ]
     } else {
         &[&[
-            Processor, Graphics, Memory, Network, Storage, Processes, Log,
+            Processor,
+            Graphics,
+            Memory,
+            Network,
+            Storage,
+            Processes,
+            Log,
+            Connections,
         ]]
     };
     let mut areas = Layout::horizontal(columns.iter().map(|_| Constraint::Fill(1)))
@@ -112,10 +127,17 @@ mod tests {
     #[test]
     fn everything_fits_from_two_columns_up() {
         assert_eq!(panels(100, 18).len(), 6);
-        assert_eq!(panels(150, 18).len(), 6);
+        assert_eq!(panels(150, 18).len(), 7);
         assert_eq!(panels(80, 28).len(), 6);
-        for (w, h) in [(80, 34), (100, 34), (150, 34), (240, 70)] {
-            assert_eq!(panels(w, h).len(), 7, "{w}x{h}");
+        for (w, h, count) in [
+            (80, 34, 7),
+            (100, 34, 7),
+            (80, 42, 8),
+            (100, 48, 8),
+            (150, 34, 8),
+            (240, 70, 8),
+        ] {
+            assert_eq!(panels(w, h).len(), count, "{w}x{h}");
         }
         // The standard 80x24 window has room for all but the process list.
         assert_eq!(panels(80, 22).len(), 5);

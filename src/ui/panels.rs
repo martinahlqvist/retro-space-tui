@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
-use super::{theme::*, widgets::*};
+use super::{radar, theme::*, widgets::*};
 use crate::{
     app::{App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_USED, Panel, Sort, percent},
     collect::Snapshot,
@@ -25,6 +25,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Graphics => now.gpu.as_ref().and_then(|g| g.load) > Some(50.0),
         Panel::Memory => false,
         Panel::Log => app.log_active(),
+        Panel::Connections => app
+            .connections
+            .as_ref()
+            .is_some_and(|c| c.peers.iter().any(radar::is_new)),
         Panel::Processes => now.processes.iter().any(|p| p.age < NEW),
         Panel::Network => now.net.as_ref().is_some_and(|n| n.rx + n.tx > ACTIVE),
         Panel::Storage => now.storage.read + now.storage.write > ACTIVE,
@@ -62,6 +66,16 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
                 "ALL MESSAGES".to_owned()
             },
         ),
+        Panel::Connections => (
+            "CONNECTIONS",
+            app.connections
+                .as_ref()
+                .map(|c| {
+                    let open: usize = c.peers.iter().map(|p| p.count).sum();
+                    format!("{open} OPEN  {} LOCAL", c.local)
+                })
+                .unwrap_or_default(),
+        ),
         Panel::Processes => ("PROCESSES", format!("{} TOTAL", now.processes.len())),
     };
     let inner = Frame {
@@ -81,6 +95,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Storage => storage(buf, rows, app, now),
         Panel::Processes => processes(buf, rows, app, now),
         Panel::Log => log(buf, rows, app),
+        Panel::Connections => radar::draw(buf, inner, app),
     }
 }
 
@@ -406,17 +421,6 @@ fn log(buf: &mut Buffer, mut rows: Rows, app: &App) {
     }
 }
 
-/// The text, or its beginning and an ellipsis if it does not fit from `x` in `width`.
-fn cut(text: &str, width: u16, x: u16) -> String {
-    let room = usize::from(width.saturating_sub(x));
-    if text.chars().count() <= room {
-        return text.to_owned();
-    }
-    let mut short: String = text.chars().take(room.saturating_sub(1)).collect();
-    short.push('…');
-    short
-}
-
 fn filesystem(buf: &mut Buffer, row: Rect, fs: &crate::collect::Filesystem) {
     let used = percent(fs.used, fs.total);
     let label: String = fs.mount.chars().take(5).collect();
@@ -606,12 +610,6 @@ fn bytes(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cut_text_ends_with_an_ellipsis() {
-        assert_eq!(cut("abcdef", 10, 4), "abcdef");
-        assert_eq!(cut("abcdefg", 10, 4), "abcde…");
-    }
 
     #[test]
     fn bytes_use_decimal_units() {
