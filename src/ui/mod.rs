@@ -37,19 +37,25 @@ fn render(buf: &mut Buffer, app: &App) {
     header(buf, rows.top(1), app, now);
     let foot = rows.bottom(1);
     let mut shown = Vec::new();
+    // A router seldom has a graphics processor, but it has several interfaces.
+    let second = if now.gpu.is_some() {
+        Some(Panel::Graphics)
+    } else {
+        (now.interfaces.len() > 1).then_some(Panel::Interfaces)
+    };
+    // The panel that was not chosen does not count as hidden.
+    let total = Panel::ALL.len() - 2 + usize::from(second.is_some());
     if let Some(panel) = app.focus.filter(|_| area.height >= 6) {
         panels::draw(buf, rows.0, app, now, panel);
         shown.push(panel);
     } else if layout::is_compact(area) {
         panels::compact(buf, rows.0, app, now);
     } else {
-        for (panel, rect) in layout::arrange(area.width, rows.0, now.gpu.is_some()) {
+        for (panel, rect) in layout::arrange(area.width, rows.0, second) {
             panels::draw(buf, rect, app, now, panel);
             shown.push(panel);
         }
     }
-    // A panel for hardware that does not exist is not hidden, there is nothing to miss.
-    let total = Panel::ALL.len() - usize::from(now.gpu.is_none());
     footer(buf, foot, app, &shown, total);
 }
 
@@ -120,7 +126,7 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel], total: usize)
     let panel = if app.focus.is_some() {
         "0 ALL PANELS"
     } else {
-        "1-8 PANEL"
+        "1-9 PANEL"
     };
     // In order of importance, as many as there is room for.
     let hidden = format!("{} HIDDEN", total.saturating_sub(shown.len()));
@@ -196,11 +202,18 @@ mod tests {
                     temp: Some(if hot { 95.0 } else { 40.0 }),
                     ..Cpu::default()
                 },
-                net: Some(Net {
-                    name: "eth0".into(),
-                    rx: 1e6,
-                    ..Net::default()
-                }),
+                interfaces: ["eth0", "a-long-name0", "docker0", "eth1"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| Interface {
+                        name: name.into(),
+                        up: i < 3,
+                        route: (i < 2).then_some(i),
+                        rx: 1e6 * i as f64,
+                        mbit: Some(1000),
+                        ..Interface::default()
+                    })
+                    .collect(),
                 gpu: (!hot).then(Gpu::default),
                 processes: vec![
                     Process {
@@ -314,6 +327,11 @@ mod tests {
     }
 
     #[test]
+    fn no_size_panics_interfaces() {
+        draw_all_sizes(Some(Panel::Interfaces));
+    }
+
+    #[test]
     fn alarms_are_named_at_every_ordinary_size() {
         let app = app(true);
         for (w, h) in [(40, 10), (80, 24), (120, 35), (200, 60)] {
@@ -344,6 +362,7 @@ mod tests {
     fn a_missing_graphics_processor_leaves_no_trace() {
         let screen = text(&app(true), 160, 45);
         assert!(!screen.contains("GRAPHICS"));
+        assert!(screen.contains("ALL INTERFACES"));
         assert!(!screen.contains("HIDDEN"));
     }
 

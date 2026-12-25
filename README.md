@@ -62,7 +62,7 @@ the program does not start, build from source on the server instead.
 | response times on the radar | `ss`, from the package `iproute2` |
 | the graphics panel | an NVIDIA card with NVIDIA's own driver |
 
-Without an NVIDIA card the graphics panel is left out and the others get its space.
+Without an NVIDIA card the graphics panel makes way for the panel with all interfaces.
 Other readings that a machine does not have are shown as missing, for example the
 temperature in most virtual machines.
 
@@ -97,6 +97,7 @@ cargo test
 | `6` | Processes | name, user, memory and load per process |
 | `7` | System log | the systemd journal since boot, and failed services |
 | `8` | Connections | radar of the machines you have open TCP connections to |
+| `9` | All interfaces | state, link speed and traffic of every network interface |
 
 A number key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
 on or off and `q` quits.
@@ -116,6 +117,11 @@ address. Each machine keeps its letter while connected, and a new one blinks for
 seconds. The program sends nothing: the kernel measures the response time itself, and
 it is read with `ss` from iproute2. If that is not possible the machines are placed
 outside the rings. That happens after a kernel upgrade, until the next restart.
+
+Panel 9 takes the place of the graphics panel on machines without an NVIDIA card, such as
+a router. On others it is opened with its key. `DEFAULT` is the interface that the
+default route uses now and `RESERVE` one with a default route of higher metric.
+Interfaces that containers use (`veth`) are counted in their bridge and not listed.
 
 The status at the bottom left is `NORMAL`, `CAUTION` or `WARNING`. The limits are
 constants in `src/app.rs`.

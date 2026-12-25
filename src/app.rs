@@ -1,7 +1,7 @@
 //! Everything the interface needs to know between two frames.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -28,10 +28,11 @@ pub enum Panel {
     Processes,
     Log,
     Connections,
+    Interfaces,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 8] = [
+    pub const ALL: [Panel; 9] = [
         Panel::Processor,
         Panel::Graphics,
         Panel::Memory,
@@ -40,6 +41,7 @@ impl Panel {
         Panel::Processes,
         Panel::Log,
         Panel::Connections,
+        Panel::Interfaces,
     ];
 
     pub fn number(self) -> usize {
@@ -111,6 +113,8 @@ pub struct History {
     pub tx: VecDeque<f64>,
     pub read: VecDeque<f64>,
     pub write: VecDeque<f64>,
+    /// Received and sent per interface.
+    pub interfaces: HashMap<String, (VecDeque<f64>, VecDeque<f64>)>,
 }
 
 pub struct App {
@@ -206,10 +210,17 @@ impl App {
             &mut h.mem,
             percent(s.mem.total - s.mem.available, s.mem.total),
         );
-        push(&mut h.rx, s.net.as_ref().map_or(0.0, |n| n.rx));
-        push(&mut h.tx, s.net.as_ref().map_or(0.0, |n| n.tx));
+        push(&mut h.rx, s.net().map_or(0.0, |n| n.rx));
+        push(&mut h.tx, s.net().map_or(0.0, |n| n.tx));
         push(&mut h.read, s.storage.read);
         push(&mut h.write, s.storage.write);
+        h.interfaces
+            .retain(|name, _| s.interfaces.iter().any(|i| i.name == *name));
+        for i in &s.interfaces {
+            let (rx, tx) = h.interfaces.entry(i.name.clone()).or_default();
+            push(rx, i.rx);
+            push(tx, i.tx);
+        }
         self.samples += 1;
         self.last_sample = Instant::now();
         self.now = Some(s);

@@ -21,7 +21,9 @@ pub struct Snapshot {
     pub cpu: Cpu,
     pub gpu: Option<Gpu>,
     pub mem: Mem,
-    pub net: Option<Net>,
+    /// Established TCP connections.
+    pub connections: usize,
+    pub interfaces: Vec<Interface>,
     pub storage: Storage,
     pub processes: Vec<Process>,
 }
@@ -74,17 +76,34 @@ pub struct Mem {
     pub swap_free: u64,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    #[default]
+    Wired,
+    Wireless,
+    Virtual,
+}
+
 #[derive(Clone, Default)]
-pub struct Net {
+pub struct Interface {
     pub name: String,
-    pub wireless: bool,
+    pub kind: Kind,
+    pub up: bool,
+    /// 0 for the default route in use, 1 and up for those in reserve.
+    pub route: Option<usize>,
     pub mbit: Option<u64>,
     pub rx: f64,
     pub tx: f64,
     pub rx_total: u64,
     pub tx_total: u64,
-    /// Established TCP connections.
-    pub connections: usize,
+}
+
+impl Interface {
+    /// Connected ones first, and among them those that lead out.
+    fn order(&self) -> (bool, usize, Kind, &str) {
+        let route = self.route.unwrap_or(usize::MAX);
+        (!self.up, route, self.kind, &self.name)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -131,7 +150,7 @@ struct ProcStat {
 struct Counters {
     at: Instant,
     cpu: Vec<CpuTimes>,
-    net: Option<(String, u64, u64)>,
+    net: HashMap<String, (u64, u64)>,
     disk: (u64, u64),
     /// Processor time per process. The start time tells a reused process number apart.
     processes: HashMap<(u32, u64), u64>,
@@ -158,6 +177,13 @@ struct Disk {
     model: String,
     size: u64,
     temp: Option<PathBuf>,
+}
+
+impl Snapshot {
+    /// The interface of the default route in use.
+    pub fn net(&self) -> Option<&Interface> {
+        self.interfaces.iter().find(|i| i.route == Some(0))
+    }
 }
 
 impl Collector {
@@ -217,7 +243,8 @@ impl Collector {
             cpu: self.cpu(&now),
             gpu: self.gpu(),
             mem: parse_mem(&read("/proc/meminfo")),
-            net: self.net(&now, secs),
+            connections: established(&read("/proc/net/tcp")) + established(&read("/proc/net/tcp6")),
+            interfaces: self.interfaces(&now, secs),
             storage: self.storage(&now, secs),
             processes: self.processes(processes, &now),
         };
@@ -296,29 +323,39 @@ impl Collector {
         })
     }
 
-    fn net(&self, now: &Counters, secs: f64) -> Option<Net> {
-        let (name, rx_total, tx_total) = now.net.clone()?;
-        // No rate right after the default route moved to another interface.
-        let (rx, tx) = match &self.last.net {
-            Some((last, rx, tx)) if *last == name => (
-                rx_total.saturating_sub(*rx) as f64 / secs,
-                tx_total.saturating_sub(*tx) as f64 / secs,
-            ),
-            _ => (0.0, 0.0),
-        };
-        let dir = Path::new("/sys/class/net").join(&name);
-        Some(Net {
-            wireless: dir.join("wireless").exists(),
-            mbit: number(dir.join("speed"))
-                .filter(|s| *s > 0.0)
-                .map(|s| s as u64),
-            rx,
-            tx,
-            rx_total,
-            tx_total,
-            connections: established(&read("/proc/net/tcp")) + established(&read("/proc/net/tcp6")),
-            name,
-        })
+    fn interfaces(&self, now: &Counters, secs: f64) -> Vec<Interface> {
+        let default = default_interfaces(&read("/proc/net/route"));
+        let mut list: Vec<Interface> = now
+            .net
+            .iter()
+            .map(|(name, &(rx_total, tx_total))| {
+                let dir = Path::new("/sys/class/net").join(name);
+                // An interface that just appeared has no rate yet.
+                let last = self.last.net.get(name).copied();
+                let (rx, tx) = last.unwrap_or((rx_total, tx_total));
+                Interface {
+                    kind: if dir.join("wireless").exists() {
+                        Kind::Wireless
+                    } else if dir.join("device").exists() {
+                        Kind::Wired
+                    } else {
+                        Kind::Virtual
+                    },
+                    up: is_up(&read(dir.join("operstate")), &read(dir.join("carrier"))),
+                    route: default.iter().position(|d| d == name),
+                    mbit: number(dir.join("speed"))
+                        .filter(|s| *s > 0.0)
+                        .map(|s| s as u64),
+                    rx: rx_total.saturating_sub(rx) as f64 / secs,
+                    tx: tx_total.saturating_sub(tx) as f64 / secs,
+                    rx_total,
+                    tx_total,
+                    name: name.clone(),
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| a.order().cmp(&b.order()));
+        list
     }
 
     fn storage(&self, now: &Counters, secs: f64) -> Storage {
@@ -528,9 +565,9 @@ fn parse_mem(info: &str) -> Mem {
     }
 }
 
-/// The interface that carries the default route, lowest metric first.
-fn default_interface(route: &str) -> Option<String> {
-    route
+/// The interfaces with a default route, the one in use (lowest metric) first.
+fn default_interfaces(route: &str) -> Vec<String> {
+    let mut found: Vec<(u32, String)> = route
         .lines()
         .skip(1)
         .filter_map(|l| {
@@ -538,15 +575,35 @@ fn default_interface(route: &str) -> Option<String> {
             (f.get(1) == Some(&"00000000") && f.get(7) == Some(&"00000000"))
                 .then(|| Some((f.get(6)?.parse::<u32>().ok()?, f[0].to_owned())))?
         })
-        .min()
-        .map(|(_, name)| name)
+        .collect();
+    found.sort();
+    let mut seen = HashSet::new();
+    found.retain(|(_, name)| seen.insert(name.clone()));
+    found.into_iter().map(|(_, name)| name).collect()
 }
 
-fn net_counters() -> Option<(String, u64, u64)> {
-    let name = default_interface(&read("/proc/net/route"))?;
-    let stats = Path::new("/sys/class/net").join(&name).join("statistics");
-    let get = |file| read(stats.join(file)).parse().ok();
-    Some((name, get("rx_bytes")?, get("tx_bytes")?))
+/// Received and sent bytes per interface, without loopback. The container ends of virtual
+/// cables (veth) are left out as well, their traffic is already part of their bridge.
+fn net_counters() -> HashMap<String, (u64, u64)> {
+    let entries = fs::read_dir("/sys/class/net")
+        .into_iter()
+        .flatten()
+        .flatten();
+    entries
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if name == "lo" || name.starts_with("veth") {
+                return None;
+            }
+            let get = |file| read(e.path().join("statistics").join(file)).parse().ok();
+            Some((name, (get("rx_bytes")?, get("tx_bytes")?)))
+        })
+        .collect()
+}
+
+/// Tunnels do not report a state, only whether they are connected.
+fn is_up(operstate: &str, carrier: &str) -> bool {
+    operstate == "up" || (operstate == "unknown" && carrier == "1")
 }
 
 fn established(tcp: &str) -> usize {
@@ -640,8 +697,35 @@ mod tests {
             wlan0 00000000 0156A8C0 0003 0 0 600 00000000 0 0 0\n\
             eth0 00000000 0109000A 0003 0 0 100 00000000 0 0 0\n\
             eth0 0009000A 00000000 0001 0 0 100 00FFFFFF 0 0 0";
-        assert_eq!(default_interface(route).as_deref(), Some("eth0"));
-        assert_eq!(default_interface(""), None);
+        assert_eq!(default_interfaces(route), ["eth0", "wlan0"]);
+        assert!(default_interfaces("").is_empty());
+    }
+
+    #[test]
+    fn interfaces_are_ordered_by_use() {
+        let make = |name: &str, up, route, kind| Interface {
+            name: name.into(),
+            up,
+            route,
+            kind,
+            ..Interface::default()
+        };
+        let mut list = [
+            make("docker0", true, None, Kind::Virtual),
+            make("eth2", false, None, Kind::Wired),
+            make("lte", true, Some(1), Kind::Wired),
+            make("lan", true, None, Kind::Wired),
+            make("wan", true, Some(0), Kind::Wired),
+        ];
+        list.sort_by(|a, b| a.order().cmp(&b.order()));
+        let names = list.map(|i| i.name);
+        assert_eq!(names, ["wan", "lte", "lan", "docker0", "eth2"]);
+    }
+
+    #[test]
+    fn tunnels_without_a_state_count_as_up() {
+        assert!(is_up("up", "1") && is_up("unknown", "1"));
+        assert!(!is_up("down", "0") && !is_up("unknown", ""));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use super::{radar, theme::*, widgets::*};
 use crate::{
     app::{App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_USED, Panel, Sort, percent},
-    collect::Snapshot,
+    collect::{Interface, Kind, Snapshot},
     journal::{ERROR, WARNING},
 };
 
@@ -25,12 +25,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Graphics => now.gpu.as_ref().and_then(|g| g.load) > Some(50.0),
         Panel::Memory => false,
         Panel::Log => app.log_active(),
+        Panel::Interfaces => now.interfaces.iter().any(|i| i.rx + i.tx > ACTIVE),
         Panel::Connections => app
             .connections
             .as_ref()
             .is_some_and(|c| c.peers.iter().any(radar::is_new)),
         Panel::Processes => now.processes.iter().any(|p| p.age < NEW),
-        Panel::Network => now.net.as_ref().is_some_and(|n| n.rx + n.tx > ACTIVE),
+        Panel::Network => now.net().is_some_and(|n| n.rx + n.tx > ACTIVE),
         Panel::Storage => now.storage.read + now.storage.write > ACTIVE,
     };
     let lamp = if alarm > Level::Normal {
@@ -52,10 +53,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Memory => ("MAIN MEMORY", gib(now.mem.total)),
         Panel::Network => (
             "NETWORK INTERFACE",
-            now.net
-                .as_ref()
-                .map(|n| n.name.to_uppercase())
-                .unwrap_or_default(),
+            now.net().map(|n| n.name.to_uppercase()).unwrap_or_default(),
         ),
         Panel::Storage => ("INTERNAL STORAGE", now.storage.model.to_uppercase()),
         Panel::Log => (
@@ -76,6 +74,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
                 })
                 .unwrap_or_default(),
         ),
+        Panel::Interfaces => {
+            let up = now.interfaces.iter().filter(|i| i.up).count();
+            let down = now.interfaces.len() - up;
+            ("ALL INTERFACES", format!("{up} UP  {down} DOWN"))
+        }
         Panel::Processes => ("PROCESSES", format!("{} TOTAL", now.processes.len())),
     };
     let inner = Frame {
@@ -95,6 +98,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Storage => storage(buf, rows, app, now),
         Panel::Processes => processes(buf, rows, app, now),
         Panel::Log => log(buf, rows, app),
+        Panel::Interfaces => interfaces(buf, rows, app, now),
         Panel::Connections => radar::draw(buf, inner, app),
     }
 }
@@ -221,21 +225,21 @@ fn memory(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
 }
 
 fn network(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
-    let Some(net) = &now.net else {
+    let Some(net) = now.net() else {
         put(buf, rows.0, 0, 0, "NO CONNECTION", fg(YELLOW));
         return;
     };
     let h = &app.history;
     activity(buf, rows.top(1), app, "RECEIVE", net.rx, &h.rx);
     activity(buf, rows.top(1), app, "TRANSMIT", net.tx, &h.tx);
-    let kind = if net.wireless { "WIRELESS" } else { "ETHERNET" };
+    let kind = kind(net.kind);
     let list = [
         ("TYPE", kind.to_owned()),
         (
             "LINK",
             net.mbit.map_or("N/A".into(), |m| format!("{m} MBIT/S")),
         ),
-        ("CONNECTIONS", net.connections.to_string()),
+        ("CONNECTIONS", now.connections.to_string()),
         ("RECEIVED", bytes(net.rx_total as f64)),
         ("SENT", bytes(net.tx_total as f64)),
     ];
@@ -423,6 +427,101 @@ fn log(buf: &mut Buffer, mut rows: Rows, app: &App) {
     }
 }
 
+fn kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Wired => "ETHERNET",
+        Kind::Wireless => "WIRELESS",
+        Kind::Virtual => "VIRTUAL",
+    }
+}
+
+/// A table of the interfaces, and below it graphs for as many as there is room for.
+fn interfaces(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
+    let width = rows.0.width;
+    let wide = width >= 60;
+    let totals = width >= 84;
+    let head = rows.top(1);
+    let mut line = |row: Rect, i: Option<&Interface>| {
+        let (style, dim) = match i {
+            Some(i) if i.up => (value(), fg(GREEN)),
+            _ => (fg(DIM), fg(DIM)),
+        };
+        // Columns from the right edge.
+        let mut right = row.width;
+        let mut column = |size: u16, text: String, style| {
+            let start = right.saturating_sub(size);
+            let cell = Rect {
+                x: row.x + start,
+                width: right - start,
+                ..row
+            };
+            put_right(buf, cell, 0, 0, &text, style);
+            right = start;
+        };
+        let rate = |v: f64| format!("{}/S", bytes(v));
+        if totals {
+            column(
+                11,
+                i.map_or("SENT".into(), |i| bytes(i.tx_total as f64)),
+                dim,
+            );
+            column(
+                11,
+                i.map_or("RECEIVED".into(), |i| bytes(i.rx_total as f64)),
+                dim,
+            );
+        }
+        column(11, i.map_or("TRANSMIT".into(), |i| rate(i.tx)), style);
+        column(11, i.map_or("RECEIVE".into(), |i| rate(i.rx)), style);
+        if wide {
+            let link = |i: &Interface| {
+                i.mbit
+                    .map_or(kind(i.kind).to_owned(), |m| format!("{m} MBIT/S"))
+            };
+            column(14, i.map_or("LINK".into(), link), dim);
+        }
+        let (state, color) = match i {
+            None => ("STATE", DIM),
+            Some(i) if !i.up => ("DOWN", DIM),
+            Some(Interface { route: Some(0), .. }) => ("DEFAULT", WHITE),
+            Some(Interface { route: Some(_), .. }) => ("RESERVE", YELLOW),
+            Some(_) => ("UP", GREEN),
+        };
+        let state_at = right.saturating_sub(8);
+        put(buf, row, state_at, 0, state, fg(color));
+        let name = i.map_or("NAME".into(), |i| i.name.to_uppercase());
+        let end = state_at.saturating_sub(1);
+        put(buf, row, 2, 0, &cut(&name, end, 2), dim);
+        if let Some(i) = i {
+            let lamp = match (i.rx + i.tx > ACTIVE, app.flicker()) {
+                (true, true) => YELLOW,
+                (true, false) => DIM,
+                (false, _) => FAINT,
+            };
+            put(buf, row, 0, 0, "■", fg(lamp));
+        }
+    };
+    line(head, None);
+    for i in &now.interfaces {
+        line(rows.top(1), Some(i));
+    }
+
+    let up: Vec<_> = now.interfaces.iter().filter(|i| i.up).collect();
+    let count = up.len().min(usize::from(rows.left().saturating_sub(1) / 4));
+    if count == 0 {
+        return;
+    }
+    rows.top(1);
+    for (n, i) in up.iter().take(count).enumerate() {
+        let area = rows.top(rows.left() / (count - n) as u16);
+        if let Some((rx, tx)) = app.history.interfaces.get(&i.name) {
+            let name = i.name.to_uppercase();
+            let captions = (format!("{name} RECEIVE"), format!("{name} TRANSMIT"));
+            rate_graphs(buf, area, (&captions.0, rx), (&captions.1, tx));
+        }
+    }
+}
+
 fn filesystem(buf: &mut Buffer, row: Rect, fs: &crate::collect::Filesystem) {
     let used = percent(fs.used, fs.total);
     let label: String = fs.mount.chars().take(5).collect();
@@ -451,7 +550,7 @@ pub fn compact(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot) {
         disk,
         level(Level::of(disk.unwrap_or(0.0), DISK_USED)),
     );
-    if let Some(net) = &now.net {
+    if let Some(net) = now.net() {
         activity(buf, rows.top(1), app, "RX", net.rx, &app.history.rx);
         activity(buf, rows.top(1), app, "TX", net.tx, &app.history.tx);
     }

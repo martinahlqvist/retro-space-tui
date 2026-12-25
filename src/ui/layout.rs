@@ -29,14 +29,20 @@ fn size(panel: Panel) -> (u16, u16) {
         Panel::Processes => (6, 4),
         Panel::Log => (6, 4),
         Panel::Connections => (8, 6),
+        Panel::Interfaces => (5, 4),
     }
 }
 
 /// `width` is the terminal's width, `body` the area between header and footer.
-/// Without a graphics processor (`gpu`) the other panels share its space.
-pub fn arrange(width: u16, body: Rect, gpu: bool) -> Vec<(Panel, Rect)> {
+/// `second` is the panel in second place, which depends on the machine: graphics, all
+/// interfaces, or nothing, and then the others share its space.
+pub fn arrange(width: u16, body: Rect, second: Option<Panel>) -> Vec<(Panel, Rect)> {
     use Panel::*;
-    let radar_from = if gpu { RADAR_FROM } else { RADAR_FROM - 8 };
+    let radar_from = if second.is_some() {
+        RADAR_FROM
+    } else {
+        RADAR_FROM - 8
+    };
     // Within a column the most important panel comes first and is dropped last.
     let columns: &[&[Panel]] = if width >= THREE_COLUMNS {
         &[
@@ -87,7 +93,10 @@ pub fn arrange(width: u16, body: Rect, gpu: bool) -> Vec<(Panel, Rect)> {
         .iter()
         .zip(areas)
         .flat_map(|(panels, area)| {
-            let present = panels.iter().copied().filter(|p| gpu || *p != Graphics);
+            let present = panels.iter().filter_map(|p| match p {
+                Graphics => second,
+                other => Some(*other),
+            });
             stack(&present.collect::<Vec<_>>(), area)
         })
         .chain(log.map(|area| (Log, area)))
@@ -126,7 +135,7 @@ mod tests {
     use super::*;
 
     fn panels(w: u16, h: u16) -> Vec<(Panel, Rect)> {
-        arrange(w, Rect::new(0, 1, w, h), true)
+        arrange(w, Rect::new(0, 1, w, h), Some(Panel::Graphics))
     }
 
     #[test]
@@ -151,11 +160,22 @@ mod tests {
     #[test]
     fn without_graphics_the_others_fill_the_space() {
         for (w, h) in [(80, 37), (100, 40), (150, 34)] {
-            let shown = arrange(w, Rect::new(0, 1, w, h), false);
+            let shown = arrange(w, Rect::new(0, 1, w, h), None);
             assert_eq!(shown.len(), 7, "{w}x{h}");
             assert!(shown.iter().all(|(p, _)| *p != Panel::Graphics));
             assert!(shown.iter().any(|(_, a)| a.right() == w && a.y == 1));
         }
+    }
+
+    #[test]
+    fn interfaces_can_take_the_place_of_graphics() {
+        let body = Rect::new(0, 1, 160, 42);
+        let with = |second| arrange(160, body, Some(second));
+        let place = |list: Vec<(Panel, Rect)>, panel| list.into_iter().find(|(p, _)| *p == panel);
+        let interfaces = place(with(Panel::Interfaces), Panel::Interfaces).unwrap().1;
+        let graphics = place(with(Panel::Graphics), Panel::Graphics).unwrap().1;
+        assert_eq!((interfaces.x, interfaces.y), (graphics.x, graphics.y));
+        assert!(place(with(Panel::Interfaces), Panel::Graphics).is_none());
     }
 
     #[test]

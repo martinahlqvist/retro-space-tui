@@ -24,7 +24,7 @@ System monitor with the look of a 1970s science fiction terminal.
 Usage: retro-space-tui [--help | --version]
 
 Keys:
-  1-8       show one panel in full (same key again: back)
+  1-9       show one panel in full (same key again: back)
   0, Esc    show all panels
   s         sort processes by load or by memory
   l         log: all messages or only warnings and errors
