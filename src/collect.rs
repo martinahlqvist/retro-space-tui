@@ -613,16 +613,11 @@ fn established(tcp: &str) -> usize {
         .count()
 }
 
-/// The first physical drive. Drives without a device entry are virtual (loop, zram, dm).
+/// The drive that holds `/`, or the first physical one if that is not known.
 fn find_disk() -> Option<Disk> {
-    let mut names: Vec<String> = fs::read_dir("/sys/block")
-        .ok()?
-        .flatten()
-        .filter(|e| e.path().join("device").exists() && read(e.path().join("removable")) != "1")
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    let name = names.into_iter().next()?;
+    let name = root_device(&read("/proc/mounts"))
+        .and_then(|device| drive_of(Path::new("/sys/class/block"), &device))
+        .or_else(first_drive)?;
     let dir = Path::new("/sys/block").join(&name);
     let temp = fs::read_dir(dir.join("device"))
         .ok()?
@@ -636,6 +631,49 @@ fn find_disk() -> Option<Disk> {
         temp,
         name,
     })
+}
+
+/// The kernel's name of the device mounted on `/`, such as `sda2` or `dm-0`.
+fn root_device(mounts: &str) -> Option<String> {
+    let device = mounts.lines().rev().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let (device, mount) = (f.next()?, f.next()?);
+        (mount == "/" && device.starts_with("/dev/")).then_some(device)
+    })?;
+    // Encrypted and logical volumes are links in /dev/mapper.
+    let path = fs::canonicalize(device).unwrap_or_else(|_| device.into());
+    Some(path.file_name()?.to_str()?.to_owned())
+}
+
+/// The physical drive below a partition, or below an encrypted or logical volume.
+/// A volume on several drives gives the first of them.
+fn drive_of(class: &Path, device: &str) -> Option<String> {
+    let dir = fs::canonicalize(class.join(device)).ok()?;
+    if dir.join("partition").exists() {
+        return drive_of(class, dir.parent()?.file_name()?.to_str()?);
+    }
+    if dir.join("device").exists() {
+        return Some(device.to_owned());
+    }
+    let mut below: Vec<String> = fs::read_dir(dir.join("slaves"))
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    below.sort();
+    drive_of(class, below.first()?)
+}
+
+/// Drives without a device entry are virtual (loop, zram, dm).
+fn first_drive() -> Option<String> {
+    let mut names: Vec<String> = fs::read_dir("/sys/block")
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().join("device").exists() && read(e.path().join("removable")) != "1")
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names.into_iter().next()
 }
 
 /// Bytes read and written. The kernel always counts sectors of 512 bytes.
@@ -770,6 +808,33 @@ mod tests {
     fn users_are_found_by_number() {
         let users = parse_users("root:x:0:0::/root:/bin/bash\nada:x:1000:1000::/home/ada:/bin/sh");
         assert_eq!(users[&1000], "ada");
+    }
+
+    #[test]
+    fn the_root_device_is_read_from_the_mounts() {
+        let mounts = "/dev/test1 /boot vfat rw 0 0\n/dev/test2 / ext4 rw 0 0\n\
+            tmpfs /tmp tmpfs rw 0 0";
+        assert_eq!(root_device(mounts).as_deref(), Some("test2"));
+        assert_eq!(root_device("overlay / overlay rw 0 0"), None);
+    }
+
+    #[test]
+    fn the_drive_below_a_volume_is_found() {
+        let class = std::env::temp_dir().join(format!("retro-space-tui-{}", std::process::id()));
+        for dir in [
+            "mmcblk0/device",
+            "sda/device",
+            "sda/sda2",
+            "dm-0/slaves/sda2",
+        ] {
+            fs::create_dir_all(class.join(dir)).unwrap();
+        }
+        fs::write(class.join("sda/sda2/partition"), "2").unwrap();
+        std::os::unix::fs::symlink("sda/sda2", class.join("sda2")).unwrap();
+        let found = ["sda", "sda2", "dm-0", "gone"].map(|d| drive_of(&class, d));
+        fs::remove_dir_all(&class).unwrap();
+        let sda = Some("sda".to_owned());
+        assert_eq!(found, [sda.clone(), sda.clone(), sda, None]);
     }
 
     #[test]
