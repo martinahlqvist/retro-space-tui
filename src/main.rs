@@ -17,6 +17,8 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 const SAMPLE: Duration = Duration::from_secs(1);
 /// Redraw interval, half the period of the fastest lamp.
 const FRAME: Duration = Duration::from_millis(125);
+/// While a log line is typed, about one character per frame.
+const TYPING_FRAME: Duration = Duration::from_millis(20);
 
 const HELP: &str = "\
 System monitor with the look of a 1970s science fiction terminal.
@@ -28,7 +30,7 @@ Keys:
   0, Esc    show all panels
   s         sort processes by load or by memory
   l         log: all messages or only warnings and errors
-  b         blinking on or off
+  b         blinking and other motion on or off
   q         quit";
 
 fn main() -> std::io::Result<()> {
@@ -70,7 +72,7 @@ fn main() -> std::io::Result<()> {
         while !app.quit {
             rx.try_iter().for_each(|m| app.handle(m));
             terminal.draw(|frame| ui::draw(frame, &app))?;
-            let next = Instant::now() + FRAME;
+            let next = Instant::now() + if app.typing() { TYPING_FRAME } else { FRAME };
             while event::poll(next.saturating_duration_since(Instant::now()))? {
                 match event::read()? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => {

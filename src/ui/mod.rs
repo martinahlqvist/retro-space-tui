@@ -236,6 +236,7 @@ mod tests {
                     priority,
                     source: "a-rather-long-source-name".into(),
                     text: "åäö 日本語 ".repeat(40),
+                    typed_from: None,
                 },
                 listed: false,
             });
@@ -364,6 +365,28 @@ mod tests {
         assert!(!screen.contains("GRAPHICS"));
         assert!(screen.contains("ALL INTERFACES"));
         assert!(!screen.contains("HIDDEN"));
+    }
+
+    #[test]
+    fn a_new_log_line_is_typed_from_the_left() {
+        let mut app = app(false);
+        app.focus = Some(Panel::Log);
+        let ago = std::time::Duration::from_millis(700);
+        app.log.clear();
+        app.log.push_back(LogLine {
+            time: Local::now(),
+            priority: 6,
+            source: "source".into(),
+            text: "x".repeat(60),
+            typed_from: std::time::Instant::now().checked_sub(ago),
+        });
+        let screen = text(&app, 120, 20);
+        let typed = screen.matches('x').count();
+        // 700 ms is 42 columns, of which 31 are time and source.
+        assert!((8..40).contains(&typed), "{typed}");
+        assert!(screen.contains("x█ "));
+        app.blinking = false;
+        assert_eq!(text(&app, 120, 20).matches('x').count(), 60);
     }
 
     #[test]

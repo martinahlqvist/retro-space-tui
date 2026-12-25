@@ -6,7 +6,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc::Sender,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Local};
@@ -26,6 +26,8 @@ pub struct LogLine {
     pub priority: u8,
     pub source: String,
     pub text: String,
+    /// When the screen starts to type this line. `None` shows it at once.
+    pub typed_from: Option<Instant>,
 }
 
 /// Ends journalctl when the program ends.
@@ -133,6 +135,7 @@ fn parse(record: &str) -> Option<(String, LogLine)> {
             .or_else(|| get("_COMM"))
             .unwrap_or_default(),
         text: first_line(&get("MESSAGE")?)?,
+        typed_from: None,
     };
     Some((get("__CURSOR")?, line))
 }

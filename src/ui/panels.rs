@@ -398,8 +398,13 @@ fn log(buf: &mut Buffer, mut rows: Rows, app: &App) {
     // Within a day the time says it all, older lines show their date instead.
     let day_ago = chrono::Local::now() - chrono::TimeDelta::days(1);
     let source_width = if rows.0.width >= 80 { 18 } else { 12 };
+    // Lines whose turn to be typed has not come do not exist yet.
+    let lines: Vec<_> = lines
+        .iter()
+        .filter_map(|l| Some((l, app.typed(l)?)))
+        .collect();
     let skip = lines.len().saturating_sub(usize::from(rows.left()));
-    for (i, line) in lines.iter().enumerate().skip(skip) {
+    for (i, &(line, typed)) in lines.iter().enumerate().skip(skip) {
         let row = rows.top(1);
         // The marks carry the severity on screens with a single color.
         let (mark, color) = match line.priority {
@@ -436,8 +441,13 @@ fn log(buf: &mut Buffer, mut rows: Rows, app: &App) {
         );
         let x = 13 + source_width;
         let end = put(buf, row, x, 0, &cut(&line.text, row.width, x), fg(color));
-        // A cursor waits after the newest line.
-        if i + 1 == lines.len() && !app.log_ended && app.blink() {
+        if typed < end {
+            // The rest of the row is still to come, with the cursor in front of it.
+            let rest = " ".repeat(usize::from(row.width.saturating_sub(typed)));
+            put(buf, row, typed, 0, &rest, fg(color));
+            put(buf, row, typed, 0, "█", fg(WHITE));
+        } else if i + 1 == lines.len() && !app.log_ended && app.blink() {
+            // After the newest line it waits and blinks.
             put(buf, row, end + 1, 0, "█", fg(WHITE));
         }
     }

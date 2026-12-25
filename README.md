@@ -100,14 +100,15 @@ cargo test
 | `9` | All interfaces | state, link speed and traffic of every network interface |
 
 A number key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
-on or off and `q` quits.
+and other motion on or off and `q` quits.
 
 `s` sorts the processes by load or by memory. Load is the share of the whole
 processor, so the list adds up to the load in panel 1. `top` instead counts one
 thread as 100 %. A process that just started has a blinking lamp.
 
 `l` limits the log to warnings (`!`) and errors (`!!`). They are only marked, since
-harmless errors are common. A failed service on the other hand sets the status to
+harmless errors are common. New lines are typed out one at a time. If there are too
+many to keep up with, or if motion is off, they are shown at once. A failed service on the other hand sets the status to
 `CAUTION`. Without access to the system journal you only
 see your own messages, see [Optional](#optional).
 

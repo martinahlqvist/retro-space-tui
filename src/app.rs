@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use chrono::{DateTime, Local};
+
 use crate::{
     collect::{Process, Snapshot},
     connections::Connections,
@@ -14,6 +16,10 @@ use crate::{
 /// Two samples per character cell, enough for a graph 500 cells wide.
 const HISTORY: usize = 1000;
 const LOG_LINES: usize = 500;
+/// Characters per second when a new log line is typed.
+const TYPING_SPEED: f64 = 60.0;
+/// If the typing falls this far behind the log, all lines are shown at once.
+const TYPING_LAG: Duration = Duration::from_secs(4);
 const SWEEP_SECONDS: f64 = 6.0;
 /// Readings older than this are reported as lost instead of shown as current.
 const STALE: Duration = Duration::from_secs(4);
@@ -136,6 +142,9 @@ pub struct App {
     started: Instant,
     last_sample: Instant,
     last_log: Instant,
+    /// Lines from before this time are history and are not typed.
+    opened: DateTime<Local>,
+    typing_until: Instant,
 }
 
 impl App {
@@ -159,6 +168,8 @@ impl App {
             started: now,
             last_sample: now,
             last_log: now,
+            opened: Local::now(),
+            typing_until: now,
         }
     }
 
@@ -166,7 +177,10 @@ impl App {
         match message {
             Message::Sample(s) => self.update(*s),
             Message::OldWarning(line) => push(&mut self.warnings, line, LOG_LINES),
-            Message::Log { line, listed } => {
+            Message::Log { mut line, listed } => {
+                if line.time >= self.opened {
+                    self.schedule(&mut line);
+                }
                 if line.priority <= WARNING && !listed {
                     push(&mut self.warnings, line.clone(), LOG_LINES);
                 }
@@ -178,6 +192,38 @@ impl App {
             Message::Failed(failed) => {
                 self.failed = failed;
                 self.refresh_alarms();
+            }
+        }
+    }
+
+    /// Lets the line be typed when those before it are done.
+    fn schedule(&mut self, line: &mut LogLine) {
+        let now = Instant::now();
+        let start = self.typing_until.max(now);
+        if start - now > TYPING_LAG {
+            let lines = self.log.iter_mut().chain(&mut self.warnings);
+            lines.for_each(|l| l.typed_from = None);
+            self.typing_until = now;
+            return;
+        }
+        line.typed_from = Some(start);
+        // Time and source take about 30 columns, and few screens show more than 170.
+        let length = (30 + line.text.chars().count()).min(170);
+        self.typing_until = start + Duration::from_secs_f64(length as f64 / TYPING_SPEED);
+    }
+
+    /// True while a line is being typed, which takes more frames per second.
+    pub fn typing(&self) -> bool {
+        self.blinking && Instant::now() < self.typing_until
+    }
+
+    /// How many columns of the line have been typed. `None` if its turn has not come.
+    pub fn typed(&self, line: &LogLine) -> Option<u16> {
+        match line.typed_from.filter(|_| self.blinking) {
+            None => Some(u16::MAX),
+            Some(start) => {
+                let elapsed = Instant::now().checked_duration_since(start)?;
+                Some((elapsed.as_secs_f64() * TYPING_SPEED) as u16)
             }
         }
     }
@@ -406,6 +452,7 @@ mod tests {
             priority,
             source: "test".into(),
             text: priority.to_string(),
+            typed_from: None,
         }
     }
 
@@ -429,6 +476,45 @@ mod tests {
         assert_eq!(kept, [3, 4]);
         assert!(app.log.iter().all(|l| l.priority == 6));
         assert_eq!(app.level(), Level::Normal, "log lines alone raise no alarm");
+    }
+
+    #[test]
+    fn new_lines_are_typed_one_after_the_other() {
+        let mut app = App::new();
+        let mut old = line(6);
+        old.time = app.opened - chrono::TimeDelta::seconds(1);
+        for line in [old, line(6), line(6)] {
+            app.handle(Message::Log {
+                line,
+                listed: false,
+            });
+        }
+        assert_eq!(app.typed(&app.log[0]), Some(u16::MAX));
+        assert!(app.typed(&app.log[1]).unwrap() < 30);
+        assert_eq!(app.typed(&app.log[2]), None);
+        assert!(app.typing());
+        app.blinking = false;
+        assert!(!app.typing());
+        assert_eq!(app.typed(&app.log[2]), Some(u16::MAX));
+    }
+
+    #[test]
+    fn typing_never_falls_far_behind() {
+        let mut app = App::new();
+        for _ in 0..100 {
+            let line = line(4);
+            app.handle(Message::Log {
+                line,
+                listed: false,
+            });
+            assert!(app.typing_until <= Instant::now() + TYPING_LAG + Duration::from_secs(1));
+        }
+        // The flood ended the typing of all but the last few lines.
+        let waiting = |lines: &VecDeque<LogLine>| {
+            let lines = lines.iter();
+            lines.filter(|l| l.typed_from.is_some()).count()
+        };
+        assert!(waiting(&app.log) < 12 && waiting(&app.warnings) < 12);
     }
 
     #[test]
