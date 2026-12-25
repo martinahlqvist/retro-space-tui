@@ -15,6 +15,15 @@ use serde_json::Value;
 use crate::app::Message;
 
 const FIELDS: &str = "--output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_COMM";
+/// Everything but the audit log, which can drown the rest with several lines per started
+/// program. journalctl can only choose what to include.
+const SOURCES: [&str; 5] = [
+    "_TRANSPORT=driver",
+    "_TRANSPORT=journal",
+    "_TRANSPORT=kernel",
+    "_TRANSPORT=stdout",
+    "_TRANSPORT=syslog",
+];
 const CHECK_SERVICES: Duration = Duration::from_secs(10);
 /// Syslog priority of a warning. Lower numbers are worse.
 pub const WARNING: u8 = 4;
@@ -47,6 +56,7 @@ fn journalctl(args: &[&str]) -> Command {
     command
         .args(["--boot", "--output=json", FIELDS])
         .args(args)
+        .args(SOURCES)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     command
