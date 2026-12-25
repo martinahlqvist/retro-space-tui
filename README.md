@@ -51,7 +51,8 @@ scp target/release/retro-space-tui server:
 ssh -t server ./retro-space-tui
 ```
 
-If the server complains about `GLIBC`, build from source on the server instead.
+A line about a missing *weak version* of `GLIBC` is harmless, Debian 12 prints one. If
+the program does not start, build from source on the server instead.
 
 ### Optional
 
@@ -61,8 +62,9 @@ If the server complains about `GLIBC`, build from source on the server instead.
 | response times on the radar | `ss`, from the package `iproute2` |
 | the graphics panel | an NVIDIA card with NVIDIA's own driver |
 
-What a machine does not have is shown as missing, for example the temperature in most
-virtual machines.
+Without an NVIDIA card the graphics panel is left out and the others get its space.
+Other readings that a machine does not have are shown as missing, for example the
+temperature in most virtual machines.
 
 The terminal you sit at needs 24-bit color and a font with braille characters. Nothing
 needs root. If the colors look wrong in tmux, add this to `~/.tmux.conf`:

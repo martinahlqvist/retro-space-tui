@@ -43,12 +43,14 @@ fn render(buf: &mut Buffer, app: &App) {
     } else if layout::is_compact(area) {
         panels::compact(buf, rows.0, app, now);
     } else {
-        for (panel, rect) in layout::arrange(area.width, rows.0) {
+        for (panel, rect) in layout::arrange(area.width, rows.0, now.gpu.is_some()) {
             panels::draw(buf, rect, app, now, panel);
             shown.push(panel);
         }
     }
-    footer(buf, foot, app, &shown);
+    // A panel for hardware that does not exist is not hidden, there is nothing to miss.
+    let total = Panel::ALL.len() - usize::from(now.gpu.is_none());
+    footer(buf, foot, app, &shown, total);
 }
 
 fn header(buf: &mut Buffer, row: Rect, app: &App, now: &Snapshot) {
@@ -84,7 +86,7 @@ fn header(buf: &mut Buffer, row: Rect, app: &App, now: &Snapshot) {
     }
 }
 
-fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel]) {
+fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel], total: usize) {
     let (color, word, text) = if app.stale() {
         (RED, "NO SIGNAL", "READINGS ARE OUT OF DATE".to_owned())
     } else {
@@ -121,8 +123,8 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel]) {
         "1-8 PANEL"
     };
     // In order of importance, as many as there is room for.
-    let hidden = format!("{} HIDDEN", Panel::ALL.len() - shown.len());
-    let missing = app.focus.is_none() && shown.len() < Panel::ALL.len();
+    let hidden = format!("{} HIDDEN", total.saturating_sub(shown.len()));
+    let missing = app.focus.is_none() && shown.len() < total;
     let mut room = row.width.saturating_sub(x + 3);
     let mut hints: Vec<(&str, Color)> = [
         (missing, hidden.as_str(), YELLOW),
@@ -336,6 +338,13 @@ mod tests {
         ] {
             assert!(screen.contains(title), "{title}");
         }
+    }
+
+    #[test]
+    fn a_missing_graphics_processor_leaves_no_trace() {
+        let screen = text(&app(true), 160, 45);
+        assert!(!screen.contains("GRAPHICS"));
+        assert!(!screen.contains("HIDDEN"));
     }
 
     #[test]

@@ -106,10 +106,9 @@ fn processor(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
 
     let clocks = cpu.threads.iter().filter_map(|t| t.mhz);
     let [a, b, c] = cpu.load_avg;
-    let list = [
+    let mut list = vec![
         ("CORES", cpu.cores.to_string()),
         ("THREADS", cpu.threads.len().to_string()),
-        ("L3 CACHE", format!("{} MB", cpu.l3_bytes >> 20)),
         (
             "FASTEST THREAD",
             clocks
@@ -118,6 +117,9 @@ fn processor(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
         ),
         ("LOAD AVG", format!("{a:.2} {b:.2} {c:.2}")),
     ];
+    if cpu.l3_bytes > 0 {
+        list.insert(2, ("L3 CACHE", format!("{} MB", cpu.l3_bytes >> 20)));
+    }
     // Two columns put both threads of a core next to each other on common Ryzen processors.
     let columns = if rows.0.width >= 44 { 2 } else { 1 };
     let per_column = (cpu.threads.len() as u16).div_ceil(columns);

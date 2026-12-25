@@ -33,8 +33,10 @@ fn size(panel: Panel) -> (u16, u16) {
 }
 
 /// `width` is the terminal's width, `body` the area between header and footer.
-pub fn arrange(width: u16, body: Rect) -> Vec<(Panel, Rect)> {
+/// Without a graphics processor (`gpu`) the other panels share its space.
+pub fn arrange(width: u16, body: Rect, gpu: bool) -> Vec<(Panel, Rect)> {
     use Panel::*;
+    let radar_from = if gpu { RADAR_FROM } else { RADAR_FROM - 8 };
     // Within a column the most important panel comes first and is dropped last.
     let columns: &[&[Panel]] = if width >= THREE_COLUMNS {
         &[
@@ -42,7 +44,7 @@ pub fn arrange(width: u16, body: Rect) -> Vec<(Panel, Rect)> {
             &[Graphics, Memory, Storage],
             &[Network, Connections],
         ]
-    } else if width >= TWO_COLUMNS && body.height >= RADAR_FROM {
+    } else if width >= TWO_COLUMNS && body.height >= radar_from {
         &[
             &[Processor, Memory, Processes],
             &[Graphics, Network, Storage, Connections],
@@ -84,7 +86,10 @@ pub fn arrange(width: u16, body: Rect) -> Vec<(Panel, Rect)> {
     columns
         .iter()
         .zip(areas)
-        .flat_map(|(panels, area)| stack(panels, area))
+        .flat_map(|(panels, area)| {
+            let present = panels.iter().copied().filter(|p| gpu || *p != Graphics);
+            stack(&present.collect::<Vec<_>>(), area)
+        })
         .chain(log.map(|area| (Log, area)))
         .collect()
 }
@@ -121,7 +126,7 @@ mod tests {
     use super::*;
 
     fn panels(w: u16, h: u16) -> Vec<(Panel, Rect)> {
-        arrange(w, Rect::new(0, 1, w, h))
+        arrange(w, Rect::new(0, 1, w, h), true)
     }
 
     #[test]
@@ -141,6 +146,16 @@ mod tests {
         }
         // The standard 80x24 window has room for all but the process list.
         assert_eq!(panels(80, 22).len(), 5);
+    }
+
+    #[test]
+    fn without_graphics_the_others_fill_the_space() {
+        for (w, h) in [(80, 37), (100, 40), (150, 34)] {
+            let shown = arrange(w, Rect::new(0, 1, w, h), false);
+            assert_eq!(shown.len(), 7, "{w}x{h}");
+            assert!(shown.iter().all(|(p, _)| *p != Panel::Graphics));
+            assert!(shown.iter().any(|(_, a)| a.right() == w && a.y == 1));
+        }
     }
 
     #[test]
