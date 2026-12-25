@@ -5,13 +5,83 @@ Cool looking tui application for system monitoring
 A system monitor for Linux that looks like a computer terminal in a 1970s science
 fiction film. Everything on the screen is a real reading from the machine.
 
-## Run
+## Install
+
+Runs on 64-bit Linux with systemd. Everything below also works over SSH.
+
+### Build from source
+
+You need a C linker and Rust 1.88 or later. Distributions often have an older Rust,
+so [rustup](https://rustup.rs) is the safe choice.
+
+On Debian and Ubuntu:
+
+```sh
+sudo apt install build-essential curl
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+```
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed base-devel rust
+```
+
+Then install the program. It ends up in `~/.cargo/bin`:
+
+```sh
+cargo install --locked --git https://github.com/martinahlqvist/retro-space-tui
+~/.cargo/bin/retro-space-tui
+```
+
+Run the same `cargo install` command again to update.
+
+### Copy to a server without Rust
+
+Build on one machine and copy the finished program to the other. Both need the same
+processor architecture, and the server needs a glibc that is not much older than the
+one on the building machine (`ldd --version` shows it).
+
+```sh
+git clone https://github.com/martinahlqvist/retro-space-tui
+cd retro-space-tui
+cargo build --release --locked
+scp target/release/retro-space-tui server:
+ssh -t server ./retro-space-tui
+```
+
+If the server complains about `GLIBC`, build from source on the server instead.
+
+### Optional
+
+| For | You need |
+|---|---|
+| the whole system log | `sudo usermod -aG systemd-journal $USER`, then log in again |
+| response times on the radar | `ss`, from the package `iproute2` |
+| the graphics panel | an NVIDIA card with NVIDIA's own driver |
+
+What a machine does not have is shown as missing, for example the temperature in most
+virtual machines.
+
+The terminal you sit at needs 24-bit color and a font with braille characters. Nothing
+needs root. If the colors look wrong in tmux, add this to `~/.tmux.conf`:
+
+```
+set -as terminal-features ",*:RGB"
+```
+
+### Uninstall
+
+`cargo uninstall retro-space-tui`, or delete the copied file. The program saves no
+files of its own.
+
+### Run from a checkout
 
 ```sh
 cargo run --release
+cargo test
 ```
-
-Install to `~/.cargo/bin` with `cargo install --path .`
 
 ## Panels
 
@@ -35,8 +105,8 @@ thread as 100 %. A process that just started has a blinking lamp.
 
 `l` limits the log to warnings (`!`) and errors (`!!`). They are only marked, since
 harmless errors are common. A failed service on the other hand sets the status to
-`CAUTION`. Without membership in the group `systemd-journal`, `adm` or `wheel` you
-only see your own messages.
+`CAUTION`. Without access to the system journal you only
+see your own messages, see [Optional](#optional).
 
 On the radar the distance from the middle is the response time, with rings at 1, 10,
 100 and 1000 ms. The direction has no meaning but is always the same for the same
@@ -59,5 +129,3 @@ constants in `src/app.rs`.
 
 Panels that do not fit in height are left out and counted at the bottom of the
 screen. They can still be opened with their number key.
-
-Needs a terminal with 24-bit color and a font with braille characters. No root.

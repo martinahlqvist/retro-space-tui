@@ -2,6 +2,7 @@
 name = "retro-space-tui"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "System monitor with the look of a 1970s science fiction terminal"
 license-file = "LICENSE"
 
