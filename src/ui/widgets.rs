@@ -242,6 +242,7 @@ pub fn graph(
     if area.is_empty() {
         return;
     }
+    buf.set_style(area, Style::new().bg(SCREEN));
     // Braille dots of a cell, bottom to top, left and right half.
     const DOTS: [[u32; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
     let levels = usize::from(area.height) * 4;
@@ -300,6 +301,16 @@ mod tests {
         // Left half one dot (zero), right half the rise from there to the top.
         assert_eq!(buf[(2, 0)].symbol(), "\u{2878}");
         assert_eq!(buf[(0, 0)].symbol(), " ");
+    }
+
+    #[test]
+    fn only_the_graph_itself_gets_the_screen_color() {
+        let area = Rect::new(0, 0, 4, 3);
+        let mut buf = Buffer::empty(area);
+        buf.set_style(area, Style::new().bg(BLACK));
+        graph(&mut buf, area, "A", "", &VecDeque::from([1.0]), 1.0);
+        assert_eq!(buf[(0, 0)].bg, BLACK);
+        assert!((0..4).all(|x| buf[(x, 1)].bg == SCREEN && buf[(x, 2)].bg == SCREEN));
     }
 
     #[test]

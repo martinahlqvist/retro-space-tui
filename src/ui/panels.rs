@@ -2,7 +2,11 @@
 
 use std::collections::VecDeque;
 
-use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Style},
+};
 
 use super::{radar, theme::*, widgets::*};
 use crate::{
@@ -306,6 +310,7 @@ fn processes(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
         sorted(Sort::Load),
     );
 
+    screen(buf, rows.0);
     for p in now.processes.iter().take(usize::from(rows.left())) {
         let row = rows.top(1);
         // A process that just started has a blinking lamp.
@@ -345,7 +350,18 @@ fn processes(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
     }
 }
 
+/// Gives the contents of a panel the screen color, all the way out to the frame.
+fn screen(buf: &mut Buffer, area: Rect) {
+    let area = Rect {
+        x: area.x.saturating_sub(1),
+        width: area.width + 2,
+        ..area
+    };
+    buf.set_style(area.intersection(buf.area), Style::new().bg(SCREEN));
+}
+
 fn log(buf: &mut Buffer, mut rows: Rows, app: &App) {
+    screen(buf, rows.0);
     match &app.failed {
         Some(failed) if !failed.is_empty() => {
             let row = rows.top(1);

@@ -80,7 +80,7 @@ fn point(turn: f64, radius: f64) -> (f64, f64) {
 fn scope(buf: &mut Buffer, area: Rect, app: &App, peers: &[Peer]) {
     let sweep = app.sweep();
     Canvas::default()
-        .background_color(BLACK)
+        .background_color(SCREEN)
         .marker(Marker::Braille)
         .x_bounds([-1.0, 1.0])
         .y_bounds([-1.0, 1.0])
