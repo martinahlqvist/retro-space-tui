@@ -6,12 +6,14 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
 use super::{theme::*, widgets::*};
 use crate::{
-    app::{App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_USED, Panel, percent},
+    app::{App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_USED, Panel, Sort, percent},
     collect::Snapshot,
 };
 
 /// Traffic below this (bytes per second) does not light an activity lamp.
 const ACTIVE: f64 = 1000.0;
+/// Seconds during which a process counts as just started.
+const NEW: f64 = 5.0;
 /// Smallest full scale of a rate graph, so that background noise stays small.
 const RATE_SCALE: f64 = 100_000.0;
 
@@ -21,6 +23,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Processor => now.cpu.load > 50.0,
         Panel::Graphics => now.gpu.as_ref().and_then(|g| g.load) > Some(50.0),
         Panel::Memory => false,
+        Panel::Processes => now.processes.iter().any(|p| p.age < NEW),
         Panel::Network => now.net.as_ref().is_some_and(|n| n.rx + n.tx > ACTIVE),
         Panel::Storage => now.storage.read + now.storage.write > ACTIVE,
     };
@@ -49,6 +52,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
                 .unwrap_or_default(),
         ),
         Panel::Storage => ("INTERNAL STORAGE", now.storage.model.to_uppercase()),
+        Panel::Processes => ("PROCESSES", format!("{} TOTAL", now.processes.len())),
     };
     let inner = Frame {
         number: panel.number(),
@@ -65,6 +69,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Memory => memory(buf, rows, app, now),
         Panel::Network => network(buf, rows, app, now),
         Panel::Storage => storage(buf, rows, app, now),
+        Panel::Processes => processes(buf, rows, app, now),
     }
 }
 
@@ -237,6 +242,77 @@ fn storage(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
     rate_graphs(buf, rows.0, ("READ", &h.read), ("WRITE", &h.write));
 }
 
+fn processes(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
+    let width = rows.0.width;
+    // Columns from the right edge: load, memory, then a bar and the user if there is room.
+    let bar = if width >= 90 { width / 4 } else { 0 };
+    let user = if width >= 64 { 12 } else { 0 };
+    let load_at = width.saturating_sub(7);
+    let mem_at = load_at.saturating_sub(bar + 10);
+    let user_at = mem_at.saturating_sub(user);
+    let column = |row: Rect, from: u16, to: u16| Rect {
+        x: row.x + from.min(row.width),
+        width: to.min(row.width).saturating_sub(from),
+        ..row
+    };
+
+    let head = rows.top(1);
+    let sorted = |by| fg(if app.sort == by { YELLOW } else { DIM });
+    put_right(buf, column(head, 2, 9), 0, 0, "PID", fg(DIM));
+    put(buf, column(head, 11, user_at), 0, 0, "NAME", fg(DIM));
+    if user > 0 {
+        put(buf, column(head, user_at, mem_at), 0, 0, "USER", fg(DIM));
+    }
+    let mem_head = column(head, mem_at, mem_at + 10);
+    put_right(buf, mem_head, 0, 0, "MEMORY", sorted(Sort::Memory));
+    put_right(
+        buf,
+        column(head, load_at, width),
+        0,
+        0,
+        "LOAD",
+        sorted(Sort::Load),
+    );
+
+    for p in now.processes.iter().take(usize::from(rows.left())) {
+        let row = rows.top(1);
+        // A process that just started has a blinking lamp.
+        if p.age < NEW {
+            put(
+                buf,
+                row,
+                0,
+                0,
+                "■",
+                fg(if app.flicker() { YELLOW } else { FAINT }),
+            );
+        }
+        let active = p.load >= 0.05;
+        let name = if active { BRIGHT } else { GREEN };
+        put_right(buf, column(row, 2, 9), 0, 0, &p.pid.to_string(), fg(DIM));
+        put(
+            buf,
+            column(row, 11, user_at.saturating_sub(1)),
+            0,
+            0,
+            &p.name,
+            fg(name),
+        );
+        if user > 0 {
+            put(buf, column(row, user_at, mem_at), 0, 0, &p.user, fg(DIM));
+        }
+        let mem = column(row, mem_at, mem_at + 10);
+        put_right(buf, mem, 0, 0, &mib(p.mem), fg(GREEN));
+        if bar > 0 {
+            let bar = column(row, mem_at + 12, load_at);
+            meter(buf, bar, p.load / 100.0, GREEN);
+        }
+        let load = format!("{:.1} %", p.load);
+        let style = if active { value() } else { fg(DIM) };
+        put_right(buf, column(row, load_at, width), 0, 0, &load, style);
+    }
+}
+
 fn filesystem(buf: &mut Buffer, row: Rect, fs: &crate::collect::Filesystem) {
     let used = percent(fs.used, fs.total);
     let label: String = fs.mount.chars().take(5).collect();
@@ -399,6 +475,15 @@ fn peak(data: &VecDeque<f64>) -> f64 {
 
 fn gib(n: u64) -> String {
     format!("{:.1} GIB", n as f64 / f64::from(1 << 30))
+}
+
+fn mib(n: u64) -> String {
+    let mib = n as f64 / f64::from(1 << 20);
+    if mib < 1000.0 {
+        format!("{mib:.0} MIB")
+    } else {
+        gib(n)
+    }
 }
 
 /// Decimal units, as on the label of a drive.

@@ -9,7 +9,7 @@ license-file = "LICENSE"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 nvml-wrapper = "0.13.0"
 ratatui = "0.30.2"
-rustix = { version = "1.1.7", features = ["fs"] }
+rustix = { version = "1.1.7", features = ["fs", "param"] }
 
 [profile.release]
 lto = true

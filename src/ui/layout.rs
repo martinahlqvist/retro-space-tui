@@ -16,11 +16,12 @@ pub fn is_compact(area: Rect) -> bool {
 /// Smallest useful height including the frame, and share of the space left over.
 fn size(panel: Panel) -> (u16, u16) {
     match panel {
-        Panel::Processor => (4, 4),
+        Panel::Processor => (4, 5),
         Panel::Graphics => (5, 3),
         Panel::Memory => (4, 2),
         Panel::Network => (4, 3),
         Panel::Storage => (5, 2),
+        Panel::Processes => (6, 4),
     }
 }
 
@@ -29,11 +30,18 @@ pub fn arrange(width: u16, body: Rect) -> Vec<(Panel, Rect)> {
     use Panel::*;
     // Within a column the most important panel comes first and is dropped last.
     let columns: &[&[Panel]] = if width >= THREE_COLUMNS {
-        &[&[Processor], &[Graphics, Memory], &[Network, Storage]]
+        &[
+            &[Processor, Processes],
+            &[Graphics, Memory],
+            &[Network, Storage],
+        ]
     } else if width >= TWO_COLUMNS {
-        &[&[Processor, Memory], &[Graphics, Network, Storage]]
+        &[
+            &[Processor, Memory, Processes],
+            &[Graphics, Network, Storage],
+        ]
     } else {
-        &[&[Processor, Graphics, Memory, Network, Storage]]
+        &[&[Processor, Graphics, Memory, Network, Storage, Processes]]
     };
     let areas = Layout::horizontal(columns.iter().map(|_| Constraint::Fill(1)))
         .spacing(1)
@@ -82,8 +90,10 @@ mod tests {
 
     #[test]
     fn everything_fits_from_two_columns_up() {
-        assert_eq!(panels(100, 18).len(), 5);
-        assert_eq!(panels(150, 18).len(), 5);
+        assert_eq!(panels(100, 18).len(), 6);
+        assert_eq!(panels(150, 18).len(), 6);
+        assert_eq!(panels(80, 28).len(), 6);
+        // The standard 80x24 window has room for all but the process list.
         assert_eq!(panels(80, 22).len(), 5);
     }
 

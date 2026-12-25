@@ -22,8 +22,9 @@ System monitor with the look of a 1970s science fiction terminal.
 Usage: retro-space-tui [--help | --version]
 
 Keys:
-  1-5       show one panel in full (same key again: back)
+  1-6       show one panel in full (same key again: back)
   0, Esc    show all panels
+  s         sort processes by load or by memory
   b         blinking on or off
   q         quit";
 
@@ -80,6 +81,7 @@ fn on_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('q' | 'Q') => app.quit = true,
+        KeyCode::Char('s' | 'S') => app.toggle_sort(),
         KeyCode::Char('b' | 'B') => app.blinking = !app.blinking,
         KeyCode::Char('0') | KeyCode::Esc => app.focus = None,
         KeyCode::Char(c) => {

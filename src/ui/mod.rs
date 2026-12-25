@@ -31,6 +31,7 @@ fn render(buf: &mut Buffer, app: &App) {
     header(buf, rows.top(1), app, now);
     let foot = rows.bottom(1);
     let mut hidden = 0;
+    let mut sortable = app.focus == Some(Panel::Processes);
     if let Some(panel) = app.focus.filter(|_| area.height >= 6) {
         panels::draw(buf, rows.0, app, now, panel);
     } else if layout::is_compact(area) {
@@ -38,11 +39,12 @@ fn render(buf: &mut Buffer, app: &App) {
     } else {
         let shown = layout::arrange(area.width, rows.0);
         hidden = Panel::ALL.len() - shown.len();
+        sortable = shown.iter().any(|(p, _)| *p == Panel::Processes);
         for (panel, rect) in shown {
             panels::draw(buf, rect, app, now, panel);
         }
     }
-    footer(buf, foot, app, hidden);
+    footer(buf, foot, app, hidden, sortable);
 }
 
 fn header(buf: &mut Buffer, row: Rect, app: &App, now: &Snapshot) {
@@ -78,7 +80,7 @@ fn header(buf: &mut Buffer, row: Rect, app: &App, now: &Snapshot) {
     }
 }
 
-fn footer(buf: &mut Buffer, row: Rect, app: &App, hidden: usize) {
+fn footer(buf: &mut Buffer, row: Rect, app: &App, hidden: usize, sortable: bool) {
     let (color, word, text) = if app.stale() {
         (RED, "NO SIGNAL", "READINGS ARE OUT OF DATE".to_owned())
     } else {
@@ -109,11 +111,13 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, hidden: usize) {
     );
     let cursor = if app.blink() { "█" } else { " " };
     put_right(buf, row, x + 1, 0, cursor, fg(WHITE));
-    let keys = if app.focus.is_some() {
-        "0 ALL PANELS   B BLINK   Q QUIT  "
+    let panel = if app.focus.is_some() {
+        "0 ALL PANELS"
     } else {
-        "1-5 PANEL   B BLINK   Q QUIT  "
+        "1-6 PANEL"
     };
+    let sort = if sortable { "S SORT   " } else { "" };
+    let keys = &format!("{panel}   {sort}B BLINK   Q QUIT  ");
     let row = Rect {
         width: row.width.saturating_sub(1),
         ..row
@@ -173,6 +177,17 @@ mod tests {
                     ..Net::default()
                 }),
                 gpu: (!hot).then(Gpu::default),
+                processes: vec![
+                    Process {
+                        pid: 4_194_304,
+                        name: "a-rather-long-process-name åäö".into(),
+                        user: "systemd-network".into(),
+                        load: 100.0,
+                        mem: 12 << 30,
+                        age: 1.0,
+                    };
+                    50
+                ],
                 ..Snapshot::default()
             });
         }
@@ -231,6 +246,11 @@ mod tests {
     }
 
     #[test]
+    fn no_size_panics_processes() {
+        draw_all_sizes(Some(Panel::Processes));
+    }
+
+    #[test]
     fn alarms_are_named_at_every_ordinary_size() {
         let app = app(true);
         for (w, h) in [(40, 10), (80, 24), (120, 35), (200, 60)] {
@@ -249,6 +269,7 @@ mod tests {
             "MAIN MEMORY",
             "NETWORK INTERFACE",
             "INTERNAL STORAGE",
+            "PROCESSES",
         ] {
             assert!(screen.contains(title), "{title}");
         }

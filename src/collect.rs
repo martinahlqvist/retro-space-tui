@@ -3,8 +3,9 @@
 //! Everything that is missing on a machine becomes `None` or an empty list, never a made-up value.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -22,6 +23,7 @@ pub struct Snapshot {
     pub mem: Mem,
     pub net: Option<Net>,
     pub storage: Storage,
+    pub processes: Vec<Process>,
 }
 
 #[derive(Clone, Default)]
@@ -103,12 +105,36 @@ pub struct Filesystem {
     pub total: u64,
 }
 
+#[derive(Clone, Default)]
+pub struct Process {
+    pub pid: u32,
+    pub name: String,
+    pub user: String,
+    /// Percent of the whole processor, the same scale as `Cpu::load`.
+    pub load: f64,
+    /// Resident memory in bytes, including what is shared with other processes.
+    pub mem: u64,
+    /// Seconds since the process started.
+    pub age: f64,
+}
+
+/// One line of /proc/PID/stat. Times are in clock ticks.
+#[derive(Debug, PartialEq)]
+struct ProcStat {
+    name: String,
+    cpu: u64,
+    started: u64,
+    pages: u64,
+}
+
 /// Counters from the previous reading. Rates are the difference divided by the time passed.
 struct Counters {
     at: Instant,
     cpu: Vec<CpuTimes>,
     net: Option<(String, u64, u64)>,
     disk: (u64, u64),
+    /// Processor time per process. The start time tells a reused process number apart.
+    processes: HashMap<(u32, u64), u64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -123,6 +149,7 @@ pub struct Collector {
     cpu: Cpu,
     cpu_temp: Option<PathBuf>,
     disk: Option<Disk>,
+    users: HashMap<u32, String>,
     last: Counters,
 }
 
@@ -163,17 +190,21 @@ impl Collector {
                 cpu: cpu_times(&read("/proc/stat")),
                 net: net_counters(),
                 disk: disk_counters(&read("/proc/diskstats"), disk.as_ref()),
+                processes: process_times(&read_processes()),
             },
+            users: parse_users(&read("/etc/passwd")),
             disk,
         }
     }
 
     pub fn sample(&mut self) -> Snapshot {
+        let processes = read_processes();
         let now = Counters {
             at: Instant::now(),
             cpu: cpu_times(&read("/proc/stat")),
             net: net_counters(),
             disk: disk_counters(&read("/proc/diskstats"), self.disk.as_ref()),
+            processes: process_times(&processes),
         };
         let secs = (now.at - self.last.at).as_secs_f64().max(0.001);
         let snapshot = Snapshot {
@@ -188,6 +219,7 @@ impl Collector {
             mem: parse_mem(&read("/proc/meminfo")),
             net: self.net(&now, secs),
             storage: self.storage(&now, secs),
+            processes: self.processes(processes, &now),
         };
         self.last = now;
         snapshot
@@ -217,6 +249,34 @@ impl Collector {
             load_avg: std::array::from_fn(|i| avg.get(i).copied().unwrap_or(0.0)),
             ..self.cpu.clone()
         }
+    }
+
+    fn processes(&self, list: Vec<(u32, u32, ProcStat)>, now: &Counters) -> Vec<Process> {
+        let total = |c: &Counters| c.cpu.first().map_or(0, |t| t.total);
+        let elapsed = total(now).saturating_sub(total(&self.last)).max(1) as f64;
+        let uptime = first_numbers(&read("/proc/uptime"))
+            .first()
+            .copied()
+            .unwrap_or(0.0);
+        let ticks = rustix::param::clock_ticks_per_second() as f64;
+        list.into_iter()
+            .map(|(pid, uid, stat)| {
+                // A process not seen before has used all its time since the last reading.
+                let before = self.last.processes.get(&(pid, stat.started)).unwrap_or(&0);
+                Process {
+                    pid,
+                    load: stat.cpu.saturating_sub(*before) as f64 / elapsed * 100.0,
+                    mem: stat.pages * rustix::param::page_size() as u64,
+                    age: (uptime - stat.started as f64 / ticks).max(0.0),
+                    user: self
+                        .users
+                        .get(&uid)
+                        .cloned()
+                        .unwrap_or_else(|| uid.to_string()),
+                    name: stat.name,
+                }
+            })
+            .collect()
     }
 
     fn gpu(&self) -> Option<Gpu> {
@@ -381,6 +441,69 @@ fn load(last: Option<&CpuTimes>, now: &CpuTimes) -> f64 {
     (total.saturating_sub(idle)) as f64 / total as f64 * 100.0
 }
 
+/// Number, owner and state of every process. Those that end meanwhile are skipped.
+fn read_processes() -> Vec<(u32, u32, ProcStat)> {
+    let Ok(dir) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            let uid = e.metadata().ok()?.uid();
+            // Names need not be valid UTF-8.
+            let stat = fs::read(e.path().join("stat")).ok()?;
+            let mut stat = parse_proc_stat(&String::from_utf8_lossy(&stat))?;
+            // The kernel cuts names at 15 bytes, the command line may have the rest.
+            if stat.name.len() == 15 {
+                let line = fs::read(e.path().join("cmdline")).unwrap_or_default();
+                if let Some(name) = full_name(&stat.name, &String::from_utf8_lossy(&line)) {
+                    stat.name = name;
+                }
+            }
+            Some((pid, uid, stat))
+        })
+        .collect()
+}
+
+fn process_times(list: &[(u32, u32, ProcStat)]) -> HashMap<(u32, u64), u64> {
+    list.iter()
+        .map(|(pid, _, s)| ((*pid, s.started), s.cpu))
+        .collect()
+}
+
+fn parse_proc_stat(stat: &str) -> Option<ProcStat> {
+    // The name is in parentheses and may itself contain spaces and parentheses.
+    let (head, tail) = stat.rsplit_once(')')?;
+    let (_, name) = head.split_once('(')?;
+    // Counted from the state, which is field 3 in proc(5).
+    let fields: Vec<&str> = tail.split_whitespace().collect();
+    let field = |n: usize| fields.get(n - 3)?.parse::<u64>().ok();
+    Some(ProcStat {
+        name: name.to_owned(),
+        cpu: field(14)? + field(15)?,
+        started: field(22)?,
+        pages: field(24)?,
+    })
+}
+
+/// The program's name from its command line, if that is a longer form of `short`.
+fn full_name(short: &str, cmdline: &str) -> Option<String> {
+    let program = cmdline.split(['\0', ' ']).next()?;
+    let name = program.rsplit('/').next()?;
+    name.starts_with(short).then(|| name.to_owned())
+}
+
+fn parse_users(passwd: &str) -> HashMap<u32, String> {
+    passwd
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            let name = f.next()?;
+            Some((f.nth(1)?.parse().ok()?, name.to_owned()))
+        })
+        .collect()
+}
+
 /// The first temperature of the first sensor chip with one of the given names.
 fn hwmon_temp(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     fs::read_dir(dir).ok()?.flatten().find_map(|e| {
@@ -529,6 +652,40 @@ mod tests {
             /dev/nvme0n1p4 /var/lib/docker ext4 rw 0 0\n\
             /dev/sda1 /mnt/My\\040Disk ext4 rw 0 0";
         assert_eq!(local_mounts(mounts), ["/", "/mnt/My Disk"]);
+    }
+
+    #[test]
+    fn process_names_may_contain_anything() {
+        let stat = "42 (a) b (c) S 1 2 3 4 5 6 7 8 9 10 100 20 0 0 20 0 7 0 5000 999 64 0";
+        assert_eq!(
+            parse_proc_stat(stat),
+            Some(ProcStat {
+                name: "a) b (c".into(),
+                cpu: 120,
+                started: 5000,
+                pages: 64,
+            })
+        );
+        assert_eq!(parse_proc_stat("42 (cut"), None);
+    }
+
+    #[test]
+    fn cut_process_names_are_completed() {
+        let line = "/usr/lib/xdg-desktop-portal-hyprland\0--verbose\0";
+        assert_eq!(
+            full_name("xdg-desktop-por", line).as_deref(),
+            Some("xdg-desktop-portal-hyprland")
+        );
+        assert_eq!(
+            full_name("Isolated Web Co", "/usr/lib/firefox/firefox\0"),
+            None
+        );
+    }
+
+    #[test]
+    fn users_are_found_by_number() {
+        let users = parse_users("root:x:0:0::/root:/bin/bash\nada:x:1000:1000::/home/ada:/bin/sh");
+        assert_eq!(users[&1000], "ada");
     }
 
     #[test]

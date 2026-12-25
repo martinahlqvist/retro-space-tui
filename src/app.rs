@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::collect::Snapshot;
+use crate::collect::{Process, Snapshot};
 
 /// Two samples per character cell, enough for a graph 500 cells wide.
 const HISTORY: usize = 1000;
@@ -19,15 +19,17 @@ pub enum Panel {
     Memory,
     Network,
     Storage,
+    Processes,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 5] = [
+    pub const ALL: [Panel; 6] = [
         Panel::Processor,
         Panel::Graphics,
         Panel::Memory,
         Panel::Network,
         Panel::Storage,
+        Panel::Processes,
     ];
 
     pub fn number(self) -> usize {
@@ -62,6 +64,12 @@ pub const DISK_TEMP: (f64, f64) = (70.0, 80.0);
 pub const MEM_USED: (f64, f64) = (85.0, 95.0);
 pub const DISK_USED: (f64, f64) = (85.0, 95.0);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sort {
+    Load,
+    Memory,
+}
+
 pub struct Alarm {
     pub level: Level,
     pub panel: Panel,
@@ -85,6 +93,7 @@ pub struct App {
     pub alarms: Vec<Alarm>,
     pub samples: u64,
     pub focus: Option<Panel>,
+    pub sort: Sort,
     pub blinking: bool,
     pub quit: bool,
     started: Instant,
@@ -100,6 +109,7 @@ impl App {
             alarms: Vec::new(),
             samples: 0,
             focus: None,
+            sort: Sort::Load,
             blinking: true,
             quit: false,
             started: now,
@@ -107,7 +117,8 @@ impl App {
         }
     }
 
-    pub fn update(&mut self, s: Snapshot) {
+    pub fn update(&mut self, mut s: Snapshot) {
+        sort(&mut s.processes, self.sort);
         let h = &mut self.history;
         push(&mut h.cpu, s.cpu.load);
         push(
@@ -126,6 +137,16 @@ impl App {
         self.samples += 1;
         self.last_sample = Instant::now();
         self.now = Some(s);
+    }
+
+    pub fn toggle_sort(&mut self) {
+        self.sort = match self.sort {
+            Sort::Load => Sort::Memory,
+            Sort::Memory => Sort::Load,
+        };
+        if let Some(now) = &mut self.now {
+            sort(&mut now.processes, self.sort);
+        }
     }
 
     pub fn stale(&self) -> bool {
@@ -164,6 +185,19 @@ impl App {
         let turn = self.started.elapsed().as_secs() as usize / 3;
         self.alarms.get(turn % self.alarms.len().max(1))
     }
+}
+
+/// Highest first. Idle processes all have load 0 and are then ordered by memory.
+fn sort(list: &mut [Process], by: Sort) {
+    list.sort_by(|a, b| {
+        let load = b.load.total_cmp(&a.load);
+        let mem = b.mem.cmp(&a.mem);
+        match by {
+            Sort::Load => load.then(mem),
+            Sort::Memory => mem.then(load),
+        }
+        .then(a.pid.cmp(&b.pid))
+    });
 }
 
 fn push(series: &mut VecDeque<f64>, value: f64) {
@@ -248,6 +282,28 @@ mod tests {
         assert_eq!(app.level(), Level::Warning);
         assert_eq!(app.panel_level(Panel::Memory), Level::Caution);
         assert_eq!(app.panel_level(Panel::Storage), Level::Normal);
+    }
+
+    #[test]
+    fn processes_are_sorted_by_the_chosen_column() {
+        let process = |pid, load, mem| Process {
+            pid,
+            load,
+            mem,
+            ..Process::default()
+        };
+        let mut app = App::new();
+        app.update(Snapshot {
+            processes: vec![process(1, 0.0, 5), process(2, 0.0, 9), process(3, 2.0, 1)],
+            ..Snapshot::default()
+        });
+        let pids = |app: &App| -> Vec<u32> {
+            let list = &app.now.as_ref().unwrap().processes;
+            list.iter().map(|p| p.pid).collect()
+        };
+        assert_eq!(pids(&app), [3, 2, 1]);
+        app.toggle_sort();
+        assert_eq!(pids(&app), [2, 1, 3]);
     }
 
     #[test]
