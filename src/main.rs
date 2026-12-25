@@ -1,0 +1,95 @@
+mod app;
+mod collect;
+mod ui;
+
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use app::{App, Panel};
+use collect::Collector;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+const SAMPLE: Duration = Duration::from_secs(1);
+/// Redraw interval, half the period of the fastest lamp.
+const FRAME: Duration = Duration::from_millis(125);
+
+const HELP: &str = "\
+System monitor with the look of a 1970s science fiction terminal.
+
+Usage: retro-space-tui [--help | --version]
+
+Keys:
+  1-5       show one panel in full (same key again: back)
+  0, Esc    show all panels
+  b         blinking on or off
+  q         quit";
+
+fn main() -> std::io::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("-h" | "--help") => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Some("-V" | "--version") => {
+            println!("retro-space-tui {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(other) => {
+            eprintln!("retro-space-tui: unknown argument '{other}', see --help");
+            std::process::exit(2);
+        }
+    }
+
+    // Collecting runs on its own thread so that a slow driver never freezes the screen.
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut collector = Collector::new();
+        // A short first interval gives real rates almost at once.
+        thread::sleep(Duration::from_millis(250));
+        while tx.send(collector.sample()).is_ok() {
+            thread::sleep(SAMPLE);
+        }
+    });
+
+    ratatui::run(|terminal| {
+        let mut app = App::new();
+        while !app.quit {
+            rx.try_iter().for_each(|s| app.update(s));
+            terminal.draw(|frame| ui::draw(frame, &app))?;
+            let next = Instant::now() + FRAME;
+            while event::poll(next.saturating_duration_since(Instant::now()))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        on_key(&mut app, key);
+                        break;
+                    }
+                    Event::Resize(..) => break,
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn on_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
+        KeyCode::Char('q' | 'Q') => app.quit = true,
+        KeyCode::Char('b' | 'B') => app.blinking = !app.blinking,
+        KeyCode::Char('0') | KeyCode::Esc => app.focus = None,
+        KeyCode::Char(c) => {
+            if let Some(panel) = Panel::ALL
+                .into_iter()
+                .find(|p| c.to_digit(10) == Some(p.number() as u32))
+            {
+                app.focus = (app.focus != Some(panel)).then_some(panel);
+            }
+        }
+        _ => {}
+    }
+}

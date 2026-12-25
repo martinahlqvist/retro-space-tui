@@ -1,0 +1,260 @@
+//! Everything the interface needs to know between two frames.
+
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+use crate::collect::Snapshot;
+
+/// Two samples per character cell, enough for a graph 500 cells wide.
+const HISTORY: usize = 1000;
+/// Readings older than this are reported as lost instead of shown as current.
+const STALE: Duration = Duration::from_secs(4);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Panel {
+    Processor,
+    Graphics,
+    Memory,
+    Network,
+    Storage,
+}
+
+impl Panel {
+    pub const ALL: [Panel; 5] = [
+        Panel::Processor,
+        Panel::Graphics,
+        Panel::Memory,
+        Panel::Network,
+        Panel::Storage,
+    ];
+
+    pub fn number(self) -> usize {
+        self as usize + 1
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum Level {
+    #[default]
+    Normal,
+    Caution,
+    Warning,
+}
+
+impl Level {
+    /// `limits` is the start of caution and the start of warning.
+    pub fn of(value: f64, limits: (f64, f64)) -> Self {
+        if value >= limits.1 {
+            Level::Warning
+        } else if value >= limits.0 {
+            Level::Caution
+        } else {
+            Level::Normal
+        }
+    }
+}
+
+pub const CPU_TEMP: (f64, f64) = (80.0, 90.0);
+pub const GPU_TEMP: (f64, f64) = (80.0, 87.0);
+pub const DISK_TEMP: (f64, f64) = (70.0, 80.0);
+pub const MEM_USED: (f64, f64) = (85.0, 95.0);
+pub const DISK_USED: (f64, f64) = (85.0, 95.0);
+
+pub struct Alarm {
+    pub level: Level,
+    pub panel: Panel,
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct History {
+    pub cpu: VecDeque<f64>,
+    pub gpu: VecDeque<f64>,
+    pub mem: VecDeque<f64>,
+    pub rx: VecDeque<f64>,
+    pub tx: VecDeque<f64>,
+    pub read: VecDeque<f64>,
+    pub write: VecDeque<f64>,
+}
+
+pub struct App {
+    pub now: Option<Snapshot>,
+    pub history: History,
+    pub alarms: Vec<Alarm>,
+    pub samples: u64,
+    pub focus: Option<Panel>,
+    pub blinking: bool,
+    pub quit: bool,
+    started: Instant,
+    last_sample: Instant,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            now: None,
+            history: History::default(),
+            alarms: Vec::new(),
+            samples: 0,
+            focus: None,
+            blinking: true,
+            quit: false,
+            started: now,
+            last_sample: now,
+        }
+    }
+
+    pub fn update(&mut self, s: Snapshot) {
+        let h = &mut self.history;
+        push(&mut h.cpu, s.cpu.load);
+        push(
+            &mut h.gpu,
+            s.gpu.as_ref().and_then(|g| g.load).unwrap_or(0.0),
+        );
+        push(
+            &mut h.mem,
+            percent(s.mem.total - s.mem.available, s.mem.total),
+        );
+        push(&mut h.rx, s.net.as_ref().map_or(0.0, |n| n.rx));
+        push(&mut h.tx, s.net.as_ref().map_or(0.0, |n| n.tx));
+        push(&mut h.read, s.storage.read);
+        push(&mut h.write, s.storage.write);
+        self.alarms = alarms(&s);
+        self.samples += 1;
+        self.last_sample = Instant::now();
+        self.now = Some(s);
+    }
+
+    pub fn stale(&self) -> bool {
+        self.last_sample.elapsed() > STALE
+    }
+
+    pub fn level(&self) -> Level {
+        self.alarms
+            .iter()
+            .map(|a| a.level)
+            .max()
+            .unwrap_or_default()
+    }
+
+    pub fn panel_level(&self, panel: Panel) -> Level {
+        self.alarms
+            .iter()
+            .filter(|a| a.panel == panel)
+            .map(|a| a.level)
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// Alternates once per half second. Always lit when blinking is turned off.
+    pub fn blink(&self) -> bool {
+        !self.blinking || (self.started.elapsed().as_millis() / 500).is_multiple_of(2)
+    }
+
+    /// Twice as fast, for activity lamps.
+    pub fn flicker(&self) -> bool {
+        !self.blinking || (self.started.elapsed().as_millis() / 250).is_multiple_of(2)
+    }
+
+    /// The alarm to show right now; several alarms take turns.
+    pub fn current_alarm(&self) -> Option<&Alarm> {
+        let turn = self.started.elapsed().as_secs() as usize / 3;
+        self.alarms.get(turn % self.alarms.len().max(1))
+    }
+}
+
+fn push(series: &mut VecDeque<f64>, value: f64) {
+    if series.len() == HISTORY {
+        series.pop_front();
+    }
+    series.push_back(value);
+}
+
+pub fn percent(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        part as f64 / whole as f64 * 100.0
+    }
+}
+
+fn alarms(s: &Snapshot) -> Vec<Alarm> {
+    let mut found = Vec::new();
+    let mut check = |panel, what: &str, value: f64, limits, unit: &str| {
+        let level = Level::of(value, limits);
+        if level > Level::Normal {
+            found.push(Alarm {
+                level,
+                panel,
+                text: format!("{what} {value:.0} {unit}"),
+            });
+        }
+    };
+    if let Some(t) = s.cpu.temp {
+        check(Panel::Processor, "PROCESSOR TEMPERATURE", t, CPU_TEMP, "°C");
+    }
+    if let Some(t) = s.gpu.as_ref().and_then(|g| g.temp) {
+        check(Panel::Graphics, "GRAPHICS TEMPERATURE", t, GPU_TEMP, "°C");
+    }
+    let used = percent(s.mem.total - s.mem.available, s.mem.total);
+    check(Panel::Memory, "MAIN MEMORY IN USE", used, MEM_USED, "%");
+    if let Some(t) = s.storage.temp {
+        check(Panel::Storage, "STORAGE TEMPERATURE", t, DISK_TEMP, "°C");
+    }
+    for fs in &s.storage.filesystems {
+        let what = format!("STORAGE {} FULL TO", fs.mount);
+        check(
+            Panel::Storage,
+            &what,
+            percent(fs.used, fs.total),
+            DISK_USED,
+            "%",
+        );
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collect::{Cpu, Mem};
+
+    #[test]
+    fn levels_start_at_their_limit() {
+        assert_eq!(Level::of(79.9, CPU_TEMP), Level::Normal);
+        assert_eq!(Level::of(80.0, CPU_TEMP), Level::Caution);
+        assert_eq!(Level::of(90.0, CPU_TEMP), Level::Warning);
+    }
+
+    #[test]
+    fn the_worst_alarm_sets_the_status() {
+        let mut app = App::new();
+        app.update(Snapshot {
+            cpu: Cpu {
+                temp: Some(92.0),
+                ..Cpu::default()
+            },
+            mem: Mem {
+                total: 100,
+                available: 10,
+                ..Mem::default()
+            },
+            ..Snapshot::default()
+        });
+        assert_eq!(app.alarms.len(), 2);
+        assert_eq!(app.level(), Level::Warning);
+        assert_eq!(app.panel_level(Panel::Memory), Level::Caution);
+        assert_eq!(app.panel_level(Panel::Storage), Level::Normal);
+    }
+
+    #[test]
+    fn history_does_not_grow_forever() {
+        let mut series = VecDeque::new();
+        (0..HISTORY + 5).for_each(|i| push(&mut series, i as f64));
+        assert_eq!(series.len(), HISTORY);
+        assert_eq!(series[0], 5.0);
+    }
+}

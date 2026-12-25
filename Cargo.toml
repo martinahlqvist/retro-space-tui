@@ -1,0 +1,20 @@
+[package]
+name = "retro-space-tui"
+version = "0.1.0"
+edition = "2024"
+description = "System monitor with the look of a 1970s science fiction terminal"
+license-file = "LICENSE"
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+nvml-wrapper = "0.13.0"
+ratatui = "0.30.2"
+rustix = { version = "1.1.7", features = ["fs"] }
+
+[profile.release]
+lto = true
+strip = true
+
+# The tests draw thousands of screens, which is slow without optimization.
+[profile.test]
+opt-level = 1
