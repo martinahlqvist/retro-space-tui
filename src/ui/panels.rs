@@ -8,6 +8,7 @@ use super::{theme::*, widgets::*};
 use crate::{
     app::{App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_USED, Panel, Sort, percent},
     collect::Snapshot,
+    journal::{ERROR, WARNING},
 };
 
 /// Traffic below this (bytes per second) does not light an activity lamp.
@@ -23,6 +24,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Processor => now.cpu.load > 50.0,
         Panel::Graphics => now.gpu.as_ref().and_then(|g| g.load) > Some(50.0),
         Panel::Memory => false,
+        Panel::Log => app.log_active(),
         Panel::Processes => now.processes.iter().any(|p| p.age < NEW),
         Panel::Network => now.net.as_ref().is_some_and(|n| n.rx + n.tx > ACTIVE),
         Panel::Storage => now.storage.read + now.storage.write > ACTIVE,
@@ -52,6 +54,14 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
                 .unwrap_or_default(),
         ),
         Panel::Storage => ("INTERNAL STORAGE", now.storage.model.to_uppercase()),
+        Panel::Log => (
+            "SYSTEM LOG",
+            if app.only_warnings {
+                "WARNINGS AND ERRORS".to_owned()
+            } else {
+                "ALL MESSAGES".to_owned()
+            },
+        ),
         Panel::Processes => ("PROCESSES", format!("{} TOTAL", now.processes.len())),
     };
     let inner = Frame {
@@ -70,6 +80,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Network => network(buf, rows, app, now),
         Panel::Storage => storage(buf, rows, app, now),
         Panel::Processes => processes(buf, rows, app, now),
+        Panel::Log => log(buf, rows, app),
     }
 }
 
@@ -313,6 +324,99 @@ fn processes(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
     }
 }
 
+fn log(buf: &mut Buffer, mut rows: Rows, app: &App) {
+    match &app.failed {
+        Some(failed) if !failed.is_empty() => {
+            let row = rows.top(1);
+            let x = put(buf, row, 0, 0, " FAILED ", block(YELLOW));
+            put(
+                buf,
+                row,
+                x + 1,
+                0,
+                &cut(&failed.join("  "), row.width, x + 1),
+                fg(YELLOW),
+            );
+        }
+        Some(_) => {}
+        None => {
+            put(buf, rows.top(1), 0, 0, "STATE OF SERVICES UNKNOWN", fg(DIM));
+        }
+    }
+    if app.log_ended {
+        put(
+            buf,
+            rows.top(1),
+            0,
+            0,
+            "THE SYSTEM JOURNAL IS NOT AVAILABLE",
+            fg(YELLOW),
+        );
+    }
+    let lines = if app.only_warnings {
+        &app.warnings
+    } else {
+        &app.log
+    };
+    // Within a day the time says it all, older lines show their date instead.
+    let day_ago = chrono::Local::now() - chrono::TimeDelta::days(1);
+    let source_width = if rows.0.width >= 80 { 18 } else { 12 };
+    let skip = lines.len().saturating_sub(usize::from(rows.left()));
+    for (i, line) in lines.iter().enumerate().skip(skip) {
+        let row = rows.top(1);
+        // The marks carry the severity on screens with a single color.
+        let (mark, color) = match line.priority {
+            ..=ERROR => ("!!", RED),
+            WARNING => ("! ", YELLOW),
+            7.. => ("  ", DIM),
+            _ => ("  ", GREEN),
+        };
+        let format = if line.time > day_ago {
+            "%H:%M:%S"
+        } else {
+            "%m-%d"
+        };
+        put(
+            buf,
+            row,
+            0,
+            0,
+            &line.time.format(format).to_string(),
+            fg(DIM),
+        );
+        put(buf, row, 9, 0, mark, fg(color));
+        let source = Rect {
+            width: row.width.min(12 + source_width),
+            ..row
+        };
+        put(
+            buf,
+            source,
+            12,
+            0,
+            &cut(&line.source, source.width, 12),
+            fg(DIM),
+        );
+        let x = 13 + source_width;
+        let end = put(buf, row, x, 0, &cut(&line.text, row.width, x), fg(color));
+        // A cursor waits after the newest line.
+        if i + 1 == lines.len() && !app.log_ended && app.blink() {
+            put(buf, row, end + 1, 0, "█", fg(WHITE));
+        }
+    }
+}
+
+/// The text, or its beginning and an ellipsis if it does not fit from `x` in `width`.
+fn cut(text: &str, width: u16, x: u16) -> String {
+    let room = usize::from(width.saturating_sub(x));
+    if text.chars().count() <= room {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(room.saturating_sub(1)).collect();
+    short.push('…');
+    short
+}
+
 fn filesystem(buf: &mut Buffer, row: Rect, fs: &crate::collect::Filesystem) {
     let used = percent(fs.used, fs.total);
     let label: String = fs.mount.chars().take(5).collect();
@@ -502,6 +606,12 @@ fn bytes(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_text_ends_with_an_ellipsis() {
+        assert_eq!(cut("abcdef", 10, 4), "abcdef");
+        assert_eq!(cut("abcdefg", 10, 4), "abcde…");
+    }
 
     #[test]
     fn bytes_use_decimal_units() {

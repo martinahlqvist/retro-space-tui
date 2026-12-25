@@ -1,5 +1,6 @@
 mod app;
 mod collect;
+mod journal;
 mod ui;
 
 use std::{
@@ -8,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app::{App, Panel};
+use app::{App, Message, Panel};
 use collect::Collector;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -22,9 +23,10 @@ System monitor with the look of a 1970s science fiction terminal.
 Usage: retro-space-tui [--help | --version]
 
 Keys:
-  1-6       show one panel in full (same key again: back)
+  1-7       show one panel in full (same key again: back)
   0, Esc    show all panels
   s         sort processes by load or by memory
+  l         log: all messages or only warnings and errors
   b         blinking on or off
   q         quit";
 
@@ -47,11 +49,16 @@ fn main() -> std::io::Result<()> {
 
     // Collecting runs on its own thread so that a slow driver never freezes the screen.
     let (tx, rx) = mpsc::channel();
+    let _follower = journal::follow(tx.clone());
+    journal::watch_services(tx.clone());
     thread::spawn(move || {
         let mut collector = Collector::new();
         // A short first interval gives real rates almost at once.
         thread::sleep(Duration::from_millis(250));
-        while tx.send(collector.sample()).is_ok() {
+        while tx
+            .send(Message::Sample(Box::new(collector.sample())))
+            .is_ok()
+        {
             thread::sleep(SAMPLE);
         }
     });
@@ -59,7 +66,7 @@ fn main() -> std::io::Result<()> {
     ratatui::run(|terminal| {
         let mut app = App::new();
         while !app.quit {
-            rx.try_iter().for_each(|s| app.update(s));
+            rx.try_iter().for_each(|m| app.handle(m));
             terminal.draw(|frame| ui::draw(frame, &app))?;
             let next = Instant::now() + FRAME;
             while event::poll(next.saturating_duration_since(Instant::now()))? {
@@ -82,6 +89,7 @@ fn on_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('q' | 'Q') => app.quit = true,
         KeyCode::Char('s' | 'S') => app.toggle_sort(),
+        KeyCode::Char('l' | 'L') => app.only_warnings = !app.only_warnings,
         KeyCode::Char('b' | 'B') => app.blinking = !app.blinking,
         KeyCode::Char('0') | KeyCode::Esc => app.focus = None,
         KeyCode::Char(c) => {

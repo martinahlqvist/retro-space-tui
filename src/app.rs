@@ -5,10 +5,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::collect::{Process, Snapshot};
+use crate::{
+    collect::{Process, Snapshot},
+    journal::{LogLine, WARNING},
+};
 
 /// Two samples per character cell, enough for a graph 500 cells wide.
 const HISTORY: usize = 1000;
+const LOG_LINES: usize = 500;
 /// Readings older than this are reported as lost instead of shown as current.
 const STALE: Duration = Duration::from_secs(4);
 
@@ -20,16 +24,18 @@ pub enum Panel {
     Network,
     Storage,
     Processes,
+    Log,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Processor,
         Panel::Graphics,
         Panel::Memory,
         Panel::Network,
         Panel::Storage,
         Panel::Processes,
+        Panel::Log,
     ];
 
     pub fn number(self) -> usize {
@@ -70,6 +76,21 @@ pub enum Sort {
     Memory,
 }
 
+/// News from the threads that collect.
+pub enum Message {
+    Sample(Box<Snapshot>),
+    /// A warning or error from before the lines that `Log` starts with.
+    OldWarning(LogLine),
+    /// `listed` is true if the line has already come as an `OldWarning`.
+    Log {
+        line: LogLine,
+        listed: bool,
+    },
+    LogEnded,
+    /// Names of failed services, `None` if they could not be read.
+    Failed(Option<Vec<String>>),
+}
+
 pub struct Alarm {
     pub level: Level,
     pub panel: Panel,
@@ -92,12 +113,19 @@ pub struct App {
     pub history: History,
     pub alarms: Vec<Alarm>,
     pub samples: u64,
+    pub log: VecDeque<LogLine>,
+    /// Kept apart from `log`, where ordinary messages soon push them out.
+    pub warnings: VecDeque<LogLine>,
+    pub only_warnings: bool,
+    pub log_ended: bool,
+    pub failed: Option<Vec<String>>,
     pub focus: Option<Panel>,
     pub sort: Sort,
     pub blinking: bool,
     pub quit: bool,
     started: Instant,
     last_sample: Instant,
+    last_log: Instant,
 }
 
 impl App {
@@ -108,18 +136,59 @@ impl App {
             history: History::default(),
             alarms: Vec::new(),
             samples: 0,
+            log: VecDeque::new(),
+            warnings: VecDeque::new(),
+            only_warnings: false,
+            log_ended: false,
+            failed: None,
             focus: None,
             sort: Sort::Load,
             blinking: true,
             quit: false,
             started: now,
             last_sample: now,
+            last_log: now,
         }
+    }
+
+    pub fn handle(&mut self, message: Message) {
+        match message {
+            Message::Sample(s) => self.update(*s),
+            Message::OldWarning(line) => push(&mut self.warnings, line, LOG_LINES),
+            Message::Log { line, listed } => {
+                if line.priority <= WARNING && !listed {
+                    push(&mut self.warnings, line.clone(), LOG_LINES);
+                }
+                push(&mut self.log, line, LOG_LINES);
+                self.last_log = Instant::now();
+            }
+            Message::LogEnded => self.log_ended = true,
+            Message::Failed(failed) => {
+                self.failed = failed;
+                self.refresh_alarms();
+            }
+        }
+    }
+
+    fn refresh_alarms(&mut self) {
+        self.alarms = self.now.as_ref().map(alarms).unwrap_or_default();
+        self.alarms
+            .extend(self.failed.iter().flatten().map(|name| Alarm {
+                level: Level::Caution,
+                panel: Panel::Log,
+                text: format!("SERVICE FAILED: {name}"),
+            }));
+    }
+
+    /// True for a moment after each new line in the log.
+    pub fn log_active(&self) -> bool {
+        self.last_log.elapsed() < Duration::from_secs(1)
     }
 
     pub fn update(&mut self, mut s: Snapshot) {
         sort(&mut s.processes, self.sort);
         let h = &mut self.history;
+        let push = |series: &mut VecDeque<f64>, value| push(series, value, HISTORY);
         push(&mut h.cpu, s.cpu.load);
         push(
             &mut h.gpu,
@@ -133,10 +202,10 @@ impl App {
         push(&mut h.tx, s.net.as_ref().map_or(0.0, |n| n.tx));
         push(&mut h.read, s.storage.read);
         push(&mut h.write, s.storage.write);
-        self.alarms = alarms(&s);
         self.samples += 1;
         self.last_sample = Instant::now();
         self.now = Some(s);
+        self.refresh_alarms();
     }
 
     pub fn toggle_sort(&mut self) {
@@ -200,8 +269,8 @@ fn sort(list: &mut [Process], by: Sort) {
     });
 }
 
-fn push(series: &mut VecDeque<f64>, value: f64) {
-    if series.len() == HISTORY {
+fn push<T>(series: &mut VecDeque<T>, value: T, limit: usize) {
+    if series.len() == limit {
         series.pop_front();
     }
     series.push_back(value);
@@ -306,10 +375,53 @@ mod tests {
         assert_eq!(pids(&app), [2, 1, 3]);
     }
 
+    fn line(priority: u8) -> LogLine {
+        LogLine {
+            time: chrono::Local::now(),
+            priority,
+            source: "test".into(),
+            text: priority.to_string(),
+        }
+    }
+
+    #[test]
+    fn warnings_outlive_ordinary_messages() {
+        let mut app = App::new();
+        app.handle(Message::OldWarning(line(3)));
+        for (priority, listed) in [(3, true), (4, false), (5, false)] {
+            let line = line(priority);
+            app.handle(Message::Log { line, listed });
+        }
+        assert_eq!(app.log.len(), 3);
+        for _ in 0..LOG_LINES {
+            let line = line(6);
+            app.handle(Message::Log {
+                line,
+                listed: false,
+            });
+        }
+        let kept: Vec<u8> = app.warnings.iter().map(|l| l.priority).collect();
+        assert_eq!(kept, [3, 4]);
+        assert!(app.log.iter().all(|l| l.priority == 6));
+        assert_eq!(app.level(), Level::Normal, "log lines alone raise no alarm");
+    }
+
+    #[test]
+    fn failed_services_raise_an_alarm_until_they_are_gone() {
+        let mut app = App::new();
+        app.update(Snapshot::default());
+        app.handle(Message::Failed(Some(vec!["a.service".into()])));
+        app.update(Snapshot::default());
+        assert_eq!(app.panel_level(Panel::Log), Level::Caution);
+        assert_eq!(app.alarms[0].text, "SERVICE FAILED: a.service");
+        app.handle(Message::Failed(Some(vec![])));
+        assert_eq!(app.level(), Level::Normal);
+    }
+
     #[test]
     fn history_does_not_grow_forever() {
         let mut series = VecDeque::new();
-        (0..HISTORY + 5).for_each(|i| push(&mut series, i as f64));
+        (0..HISTORY + 5).for_each(|i| push(&mut series, i as f64, HISTORY));
         assert_eq!(series.len(), HISTORY);
         assert_eq!(series[0], 5.0);
     }

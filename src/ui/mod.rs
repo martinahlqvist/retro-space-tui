@@ -4,7 +4,12 @@ mod theme;
 mod widgets;
 
 use chrono::Local;
-use ratatui::{Frame, buffer::Buffer, layout::Rect, style::Style};
+use ratatui::{
+    Frame,
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Style},
+};
 
 use crate::{
     app::{App, Level, Panel},
@@ -30,21 +35,19 @@ fn render(buf: &mut Buffer, app: &App) {
     let mut rows = Rows(area);
     header(buf, rows.top(1), app, now);
     let foot = rows.bottom(1);
-    let mut hidden = 0;
-    let mut sortable = app.focus == Some(Panel::Processes);
+    let mut shown = Vec::new();
     if let Some(panel) = app.focus.filter(|_| area.height >= 6) {
         panels::draw(buf, rows.0, app, now, panel);
+        shown.push(panel);
     } else if layout::is_compact(area) {
         panels::compact(buf, rows.0, app, now);
     } else {
-        let shown = layout::arrange(area.width, rows.0);
-        hidden = Panel::ALL.len() - shown.len();
-        sortable = shown.iter().any(|(p, _)| *p == Panel::Processes);
-        for (panel, rect) in shown {
+        for (panel, rect) in layout::arrange(area.width, rows.0) {
             panels::draw(buf, rect, app, now, panel);
+            shown.push(panel);
         }
     }
-    footer(buf, foot, app, hidden, sortable);
+    footer(buf, foot, app, &shown);
 }
 
 fn header(buf: &mut Buffer, row: Rect, app: &App, now: &Snapshot) {
@@ -80,7 +83,7 @@ fn header(buf: &mut Buffer, row: Rect, app: &App, now: &Snapshot) {
     }
 }
 
-fn footer(buf: &mut Buffer, row: Rect, app: &App, hidden: usize, sortable: bool) {
+fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel]) {
     let (color, word, text) = if app.stale() {
         (RED, "NO SIGNAL", "READINGS ARE OUT OF DATE".to_owned())
     } else {
@@ -114,22 +117,36 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, hidden: usize, sortable: bool)
     let panel = if app.focus.is_some() {
         "0 ALL PANELS"
     } else {
-        "1-6 PANEL"
+        "1-7 PANEL"
     };
-    let sort = if sortable { "S SORT   " } else { "" };
-    let keys = &format!("{panel}   {sort}B BLINK   Q QUIT  ");
-    let row = Rect {
-        width: row.width.saturating_sub(1),
-        ..row
-    };
-    put_right(buf, row, x + 2, 0, keys, fg(DIM));
-    if hidden > 0 {
-        let row = Rect {
-            width: row.width.saturating_sub(keys.len() as u16),
-            ..row
-        };
-        let note = format!("{hidden} HIDDEN   ");
-        put_right(buf, row, x + 2, 0, &note, fg(YELLOW));
+    // In order of importance, as many as there is room for.
+    let hidden = format!("{} HIDDEN", Panel::ALL.len() - shown.len());
+    let missing = app.focus.is_none() && shown.len() < Panel::ALL.len();
+    let mut room = row.width.saturating_sub(x + 3);
+    let mut hints: Vec<(&str, Color)> = [
+        (missing, hidden.as_str(), YELLOW),
+        (true, "Q QUIT", DIM),
+        (true, panel, DIM),
+        (shown.contains(&Panel::Processes), "S SORT", DIM),
+        (shown.contains(&Panel::Log), "L LOG LEVEL", DIM),
+        (true, "B BLINK", DIM),
+    ]
+    .into_iter()
+    .filter(|(wanted, ..)| *wanted)
+    .map_while(|(_, text, color)| {
+        room = room.checked_sub(text.len() as u16 + 3)?;
+        Some((text, color))
+    })
+    .collect();
+    // Quit is best known and goes last on the line.
+    if let Some(quit) = hints.iter().position(|(t, _)| *t == "Q QUIT") {
+        let quit = hints.remove(quit);
+        hints.push(quit);
+    }
+    let width: u16 = hints.iter().map(|(t, _)| t.len() as u16 + 3).sum();
+    let mut x = row.width.saturating_sub(width + 1);
+    for (text, color) in hints {
+        x = put(buf, row, x, 0, text, fg(color)) + 3;
     }
 }
 
@@ -145,7 +162,7 @@ fn uptime(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collect::*;
+    use crate::{app::Message, collect::*, journal::LogLine};
 
     fn app(hot: bool) -> App {
         let mut app = App::new();
@@ -190,6 +207,21 @@ mod tests {
                 ],
                 ..Snapshot::default()
             });
+        }
+        for priority in 0..8 {
+            app.handle(Message::Log {
+                line: LogLine {
+                    time: Local::now(),
+                    priority,
+                    source: "a-rather-long-source-name".into(),
+                    text: "åäö 日本語 ".repeat(40),
+                },
+                listed: false,
+            });
+        }
+        if hot {
+            app.handle(Message::Failed(Some(vec!["broken.service".into(); 9])));
+            app.handle(Message::LogEnded);
         }
         app
     }
@@ -251,6 +283,11 @@ mod tests {
     }
 
     #[test]
+    fn no_size_panics_log() {
+        draw_all_sizes(Some(Panel::Log));
+    }
+
+    #[test]
     fn alarms_are_named_at_every_ordinary_size() {
         let app = app(true);
         for (w, h) in [(40, 10), (80, 24), (120, 35), (200, 60)] {
@@ -270,6 +307,7 @@ mod tests {
             "NETWORK INTERFACE",
             "INTERNAL STORAGE",
             "PROCESSES",
+            "SYSTEM LOG",
         ] {
             assert!(screen.contains(title), "{title}");
         }

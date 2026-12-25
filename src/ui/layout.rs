@@ -8,6 +8,9 @@ use crate::app::Panel;
 const FRAMED: (u16, u16) = (60, 20);
 const TWO_COLUMNS: u16 = 100;
 const THREE_COLUMNS: u16 = 150;
+/// Height between header and footer from which several columns also show the log.
+const LOG_FROM: u16 = 34;
+const LOG_HEIGHT: (u16, u16) = (7, 20);
 
 pub fn is_compact(area: Rect) -> bool {
     area.width < FRAMED.0 || area.height < FRAMED.1
@@ -22,6 +25,7 @@ fn size(panel: Panel) -> (u16, u16) {
         Panel::Network => (4, 3),
         Panel::Storage => (5, 2),
         Panel::Processes => (6, 4),
+        Panel::Log => (6, 4),
     }
 }
 
@@ -41,15 +45,32 @@ pub fn arrange(width: u16, body: Rect) -> Vec<(Panel, Rect)> {
             &[Graphics, Network, Storage],
         ]
     } else {
-        &[&[Processor, Graphics, Memory, Network, Storage, Processes]]
+        &[&[
+            Processor, Graphics, Memory, Network, Storage, Processes, Log,
+        ]]
     };
-    let areas = Layout::horizontal(columns.iter().map(|_| Constraint::Fill(1)))
+    let mut areas = Layout::horizontal(columns.iter().map(|_| Constraint::Fill(1)))
         .spacing(1)
-        .split(body);
+        .split(body)
+        .to_vec();
+    // The log needs width. It takes the bottom of the last two columns when there is height
+    // to spare, which leaves the processes next to it at full height with three columns.
+    let height = (body.height * 3 / 10).clamp(LOG_HEIGHT.0, LOG_HEIGHT.1);
+    let log = (columns.len() > 1 && body.height >= LOG_FROM).then(|| {
+        let wide = &mut areas[columns.len() - 2..];
+        wide.iter_mut().for_each(|a| a.height -= height);
+        Rect {
+            y: wide[0].bottom(),
+            width: wide[1].right() - wide[0].x,
+            height,
+            ..wide[0]
+        }
+    });
     columns
         .iter()
-        .zip(areas.iter())
-        .flat_map(|(panels, area)| stack(panels, *area))
+        .zip(areas)
+        .flat_map(|(panels, area)| stack(panels, area))
+        .chain(log.map(|area| (Log, area)))
         .collect()
 }
 
@@ -93,6 +114,9 @@ mod tests {
         assert_eq!(panels(100, 18).len(), 6);
         assert_eq!(panels(150, 18).len(), 6);
         assert_eq!(panels(80, 28).len(), 6);
+        for (w, h) in [(80, 34), (100, 34), (150, 34), (240, 70)] {
+            assert_eq!(panels(w, h).len(), 7, "{w}x{h}");
+        }
         // The standard 80x24 window has room for all but the process list.
         assert_eq!(panels(80, 22).len(), 5);
     }
