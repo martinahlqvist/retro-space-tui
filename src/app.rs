@@ -126,6 +126,7 @@ impl Level {
 
 pub const CPU_TEMP: (f64, f64) = (80.0, 90.0);
 pub const GPU_TEMP: (f64, f64) = (80.0, 87.0);
+pub const BOARD_TEMP: (f64, f64) = (60.0, 70.0);
 pub const MEM_TEMP: (f64, f64) = (75.0, 85.0);
 pub const DISK_TEMP: (f64, f64) = (70.0, 80.0);
 pub const MEM_USED: (f64, f64) = (85.0, 95.0);
@@ -429,6 +430,10 @@ fn alarms(s: &Snapshot) -> Vec<Alarm> {
     }
     if let Some(t) = s.gpu.as_ref().and_then(|g| g.temp) {
         check(Panel::Graphics, "GRAPHICS TEMPERATURE", t, GPU_TEMP, "°C");
+    }
+    if let Some(t) = s.host.temp {
+        let what = "MOTHERBOARD TEMPERATURE";
+        check(Panel::Temperatures, what, t, BOARD_TEMP, "°C");
     }
     let used = percent(s.mem.total - s.mem.available, s.mem.total);
     check(Panel::Memory, "MAIN MEMORY IN USE", used, MEM_USED, "%");

@@ -11,8 +11,8 @@ use ratatui::{
 use super::{radar, seismograph, theme::*, widgets::*};
 use crate::{
     app::{
-        App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_TEMP, MEM_USED, Panel, Sort,
-        percent,
+        App, BOARD_TEMP, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_TEMP, MEM_USED,
+        Panel, Sort, percent,
     },
     collect::{Interface, Kind, Snapshot},
     journal::{ERROR, WARNING},
@@ -144,8 +144,12 @@ fn temperature_list(now: &Snapshot, room: usize) -> Vec<Temperature> {
             now.gpu.as_ref().and_then(|g| g.temp),
             GPU_TEMP,
         ),
-        ("RAM".to_owned(), now.mem.temp, MEM_TEMP),
+        ("MB".to_owned(), now.host.temp, BOARD_TEMP),
     ];
+    // Most memory modules have no sensor, and it cannot be added, so they take no room.
+    if now.mem.temp.is_some() {
+        list.push(("RAM".to_owned(), now.mem.temp, MEM_TEMP));
+    }
     let drives = &now.storage.drives;
     if drives.len() > 1 && list.len() + drives.len() <= room {
         list.extend(

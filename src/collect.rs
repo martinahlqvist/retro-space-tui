@@ -34,6 +34,8 @@ pub struct Host {
     pub board: String,
     pub kernel: String,
     pub uptime: u64,
+    /// The motherboard's own sensor.
+    pub temp: Option<f64>,
 }
 
 #[derive(Clone, Default)]
@@ -148,6 +150,9 @@ pub struct Process {
     pub age: f64,
 }
 
+/// More than any chip of the `nct6775` driver has.
+const MAX_BOARD_INPUTS: usize = 32;
+
 /// One line of /proc/PID/stat. Times are in clock ticks.
 #[derive(Debug, PartialEq)]
 struct ProcStat {
@@ -178,6 +183,7 @@ pub struct Collector {
     host: Host,
     cpu: Cpu,
     cpu_temp: Option<PathBuf>,
+    board_temp: Option<PathBuf>,
     mem_temps: Vec<PathBuf>,
     disk: Option<Disk>,
     /// Name and sensor of every drive.
@@ -214,6 +220,7 @@ impl Collector {
                 board: read("/sys/class/dmi/id/board_name"),
                 kernel: read("/proc/sys/kernel/osrelease"),
                 uptime: 0,
+                temp: None,
             },
             cpu: Cpu {
                 model: cpu_model(&cpuinfo),
@@ -224,6 +231,7 @@ impl Collector {
             cpu_temp: hwmon_temps(&["k10temp", "coretemp", "zenpower"])
                 .into_iter()
                 .next(),
+            board_temp: board_temp(Path::new("/sys/class/hwmon")),
             mem_temps: hwmon_temps(&["jc42", "spd5118"]),
             last: Counters {
                 at: Instant::now(),
@@ -253,6 +261,11 @@ impl Collector {
                 uptime: first_numbers(&read("/proc/uptime"))
                     .first()
                     .map_or(0, |s| *s as u64),
+                temp: self
+                    .board_temp
+                    .as_ref()
+                    .and_then(number)
+                    .and_then(board_degrees),
                 ..self.host.clone()
             },
             cpu: self.cpu(&now),
@@ -584,6 +597,25 @@ fn hwmon_temps(names: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The input that the chips of the `nct6775` driver call SYSTIN, the system temperature.
+/// The other inputs are often not connected to anything.
+fn board_temp(class: &Path) -> Option<PathBuf> {
+    fs::read_dir(class)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|chip| read(chip.join("name")).starts_with("nct6"))
+        .flat_map(|chip| (1..=MAX_BOARD_INPUTS).map(move |i| (chip.clone(), i)))
+        .find(|(chip, i)| read(chip.join(format!("temp{i}_label"))) == "SYSTIN")
+        .map(|(chip, i)| chip.join(format!("temp{i}_input")))
+}
+
+/// From thousandths of a degree. An input without a sensor reads as an extreme value.
+fn board_degrees(value: f64) -> Option<f64> {
+    let degrees = value / 1000.0;
+    (degrees > 0.0 && degrees < 120.0).then_some(degrees)
+}
+
 fn parse_mem(info: &str) -> Mem {
     let get = |key: &str| {
         cpuinfo_field(info, key)
@@ -904,6 +936,33 @@ mod tests {
         };
         let stats = "8 0 sda 10 0 2 0 5 0 4 0 0 0 0\n8 1 sda1 1 0 1 0 1 0 1 0 0 0 0";
         assert_eq!(disk_counters(stats, Some(&disk)), (1024, 2048));
+    }
+
+    #[test]
+    fn the_board_sensor_is_found_by_its_label() {
+        let class =
+            std::env::temp_dir().join(format!("retro-space-tui-board-{}", std::process::id()));
+        for (path, text) in [
+            ("hwmon0/name", "k10temp"),
+            ("hwmon0/temp1_label", "Tctl"),
+            ("hwmon1/name", "nct6798"),
+            ("hwmon1/temp1_label", "CPUTIN"),
+            ("hwmon1/temp2_label", "SYSTIN"),
+        ] {
+            let path = class.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let found = board_temp(&class);
+        fs::remove_dir_all(&class).unwrap();
+        assert_eq!(found, Some(class.join("hwmon1/temp2_input")));
+    }
+
+    #[test]
+    fn an_unconnected_board_sensor_is_missing() {
+        assert_eq!(board_degrees(34_000.0), Some(34.0));
+        assert_eq!(board_degrees(127_000.0), None);
+        assert_eq!(board_degrees(-62_000.0), None);
     }
 
     #[test]

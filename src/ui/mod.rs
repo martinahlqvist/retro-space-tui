@@ -199,6 +199,7 @@ mod tests {
                     board: "TEST BOARD".into(),
                     kernel: "7.0.0".into(),
                     uptime: 100_000,
+                    temp: hot.then_some(75.0),
                 },
                 cpu: Cpu {
                     model: "AMD Ryzen 7 3700X".into(),
@@ -421,6 +422,19 @@ mod tests {
         let mut app = app(false);
         app.focus = Some(Panel::Temperatures);
         assert!(text(&app, 80, 24).contains("[40C]"));
+    }
+
+    #[test]
+    fn memory_temperature_is_shown_only_with_a_sensor() {
+        let mut app = app(false);
+        app.focus = Some(Panel::Temperatures);
+        app.now.as_mut().unwrap().host.temp = Some(34.0);
+        let screen = text(&app, 80, 24);
+        assert!(screen.contains("MB") && screen.contains("[34C]"));
+        assert!(!screen.contains("RAM"));
+        app.now.as_mut().unwrap().mem.temp = Some(41.0);
+        let screen = text(&app, 80, 24);
+        assert!(screen.contains("RAM") && screen.contains("[41C]"));
     }
 
     #[test]
