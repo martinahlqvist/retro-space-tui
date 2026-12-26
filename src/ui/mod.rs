@@ -40,7 +40,11 @@ fn paint(buf: &mut Buffer, app: &App) {
         return;
     };
     let mut rows = Rows(area);
-    header(buf, rows.top(1), app, now);
+    let focus = app.focus.filter(|_| area.height >= 6);
+    // Several windows with one panel each would otherwise all show the same clock.
+    if focus.is_none() {
+        header(buf, rows.top(1), app, now);
+    }
     let foot = rows.bottom(1);
     let mut shown = Vec::new();
     // A router seldom has a graphics processor, but it has several interfaces.
@@ -51,7 +55,7 @@ fn paint(buf: &mut Buffer, app: &App) {
     };
     // The panel that was not chosen does not count as hidden.
     let total = Panel::ALL.len() - 2 + usize::from(second.is_some());
-    if let Some(panel) = app.focus.filter(|_| area.height >= 6) {
+    if let Some(panel) = focus {
         panels::draw(buf, rows.0, app, now, panel, false);
         shown.push(panel);
     } else if layout::is_compact(area) {
@@ -369,6 +373,16 @@ mod tests {
                 assert!(a.symbol() == b.symbol() || digits(a.symbol()));
             }
         }
+    }
+
+    #[test]
+    fn one_panel_in_full_has_no_header() {
+        let mut app = app(false);
+        assert!(text(&app, 120, 30).contains("UPTIME"));
+        app.focus = Some(Panel::Log);
+        let screen = text(&app, 120, 30);
+        assert!(!screen.contains("UPTIME"));
+        assert!(screen.starts_with('┏'));
     }
 
     #[test]

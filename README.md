@@ -100,8 +100,9 @@ cargo test
 | `9` | All interfaces | state, link speed and traffic of every network interface |
 | `t` | Temperatures | processor, graphics processor, memory and drives |
 
-The key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
-and other motion on or off and `q` quits. `c` changes color: green, blue or amber.
+The key shows that panel in full, without the line with clock and uptime at the top. `0`
+or `Esc` goes back, `b` turns blinking and other motion on or off and `q` quits. `c`
+changes color: green, blue or amber.
 
 The panel and the color can also be chosen from the start, for example to have different
 panels in different terminal windows:
