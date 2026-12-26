@@ -113,6 +113,8 @@ pub struct Alarm {
 #[derive(Default)]
 pub struct History {
     pub cpu: VecDeque<f64>,
+    /// Load of each thread, in the order of `Cpu::threads`.
+    pub threads: Vec<VecDeque<f64>>,
     pub gpu: VecDeque<f64>,
     pub mem: VecDeque<f64>,
     pub rx: VecDeque<f64>,
@@ -248,6 +250,10 @@ impl App {
         let h = &mut self.history;
         let push = |series: &mut VecDeque<f64>, value| push(series, value, HISTORY);
         push(&mut h.cpu, s.cpu.load);
+        h.threads.resize_with(s.cpu.threads.len(), VecDeque::new);
+        for (series, thread) in h.threads.iter_mut().zip(&s.cpu.threads) {
+            push(series, thread.load);
+        }
         push(
             &mut h.gpu,
             s.gpu.as_ref().and_then(|g| g.load).unwrap_or(0.0),
@@ -394,7 +400,7 @@ fn alarms(s: &Snapshot) -> Vec<Alarm> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collect::{Cpu, Mem};
+    use crate::collect::{Cpu, Mem, Thread};
 
     #[test]
     fn levels_start_at_their_limit() {
@@ -422,6 +428,26 @@ mod tests {
         assert_eq!(app.level(), Level::Warning);
         assert_eq!(app.panel_level(Panel::Memory), Level::Caution);
         assert_eq!(app.panel_level(Panel::Storage), Level::Normal);
+    }
+
+    #[test]
+    fn thread_history_drops_the_oldest_samples() {
+        let mut app = App::new();
+        for i in 0..HISTORY + 5 {
+            let thread = |load| Thread { load, mhz: None };
+            app.update(Snapshot {
+                cpu: Cpu {
+                    threads: vec![thread(i as f64), thread(0.0)],
+                    ..Cpu::default()
+                },
+                ..Snapshot::default()
+            });
+        }
+        let threads = &app.history.threads;
+        assert_eq!(threads.len(), 2);
+        assert!(threads.iter().all(|t| t.len() == HISTORY));
+        assert_eq!(threads[0].front(), Some(&5.0));
+        assert_eq!(threads[0].back(), Some(&((HISTORY + 4) as f64)));
     }
 
     #[test]

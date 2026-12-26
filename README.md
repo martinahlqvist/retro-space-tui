@@ -89,7 +89,7 @@ cargo test
 
 | Key | Panel | Readings |
 |---|---|---|
-| `1` | Processor | load, temperature, load and clock per thread |
+| `1` | Processor | load of each thread over time, total load, temperature |
 | `2` | Graphics processor | load, memory, temperature, power, fan (NVIDIA only) |
 | `3` | Main memory | memory, swap, file cache |
 | `4` | Network interface | traffic, link speed, open TCP connections |
@@ -101,6 +101,22 @@ cargo test
 
 A number key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
 and other motion on or off and `q` quits.
+
+The processor panel works like a seismograph. Each thread has a trace that moves to the
+left, with one mark per second:
+
+| Load | Mark |
+|---|---|
+| under 1 % | nothing |
+| up to 20 % | `.` |
+| up to 40 % | `-` |
+| up to 60 % | `=` |
+| up to 80 % | `I` |
+| above 80 % | `▯` |
+
+If the threads do not fit they are put in two columns, or neighbours are merged and show
+the highest load among them, such as `C00-01`. In the smallest spaces there is one trace
+for the whole processor. The panel in full also shows cores, cache, clock and load average.
 
 `s` sorts the processes by load or by memory. Load is the share of the whole
 processor, so the list adds up to the load in panel 1. `top` instead counts one

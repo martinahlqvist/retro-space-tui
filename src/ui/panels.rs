@@ -8,7 +8,7 @@ use ratatui::{
     style::{Color, Style},
 };
 
-use super::{radar, theme::*, widgets::*};
+use super::{radar, seismograph, theme::*, widgets::*};
 use crate::{
     app::{App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_USED, Panel, Sort, percent},
     collect::{Interface, Kind, Snapshot},
@@ -85,12 +85,17 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         }
         Panel::Processes => ("PROCESSES", format!("{} TOTAL", now.processes.len())),
     };
+    let foot = (panel == Panel::Processor).then(|| {
+        let temp = now.cpu.temp.map_or("N/A".into(), |t| format!("{t:.0} °C"));
+        format!("LOAD {:.0} %  TEMP {temp}", now.cpu.load)
+    });
     let inner = Frame {
         number: panel.number(),
         title,
         model: &model,
         color: level(alarm),
         lamp,
+        foot: foot.as_deref(),
     }
     .draw(buf, area);
     let rows = Rows(inner);
@@ -108,56 +113,33 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
 }
 
 fn processor(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
+    screen(buf, rows.0);
     let cpu = &now.cpu;
-    percent_gauge(buf, rows.top(1), "LOAD", cpu.load, GREEN);
-    temperature(buf, rows.top(1), cpu.temp, CPU_TEMP);
-
-    let clocks = cpu.threads.iter().filter_map(|t| t.mhz);
-    let [a, b, c] = cpu.load_avg;
-    let mut list = vec![
-        ("CORES", cpu.cores.to_string()),
-        ("THREADS", cpu.threads.len().to_string()),
-        (
-            "FASTEST THREAD",
-            clocks
-                .max_by(f64::total_cmp)
-                .map_or("N/A".into(), |m| format!("{:.2} GHZ", m / 1000.0)),
-        ),
-        ("LOAD AVG", format!("{a:.2} {b:.2} {c:.2}")),
-    ];
-    if cpu.l3_bytes > 0 {
-        list.insert(2, ("L3 CACHE", format!("{} MB", cpu.l3_bytes >> 20)));
-    }
-    // Two columns put both threads of a core next to each other on common Ryzen processors.
-    let columns = if rows.0.width >= 44 { 2 } else { 1 };
-    let per_column = (cpu.threads.len() as u16).div_ceil(columns);
-    if per_column > 0 && rows.left() >= per_column + 5 {
-        rows.top(1);
-        let grid = rows.top(per_column);
-        rows.top(1);
-        let cells = split_columns(grid, columns);
-        for (i, thread) in cpu.threads.iter().enumerate() {
-            let i = i as u16;
-            let cell = Rect {
-                y: grid.y + i % per_column,
-                height: 1,
-                ..cells[usize::from(i / per_column)]
-            };
-            put(buf, cell, 0, 0, &format!("{i:02}"), fg(DIM));
-            let ghz = thread
-                .mhz
-                .map_or("  --".into(), |m| format!("{:.2}", m / 1000.0));
-            put_right(buf, cell, 3, 0, &ghz, fg(GREEN));
-            let bar = Rect {
-                x: cell.x + 3,
-                width: cell.width.saturating_sub(8),
-                ..cell
-            };
-            meter(buf, bar, thread.load / 100.0, GREEN);
+    // The facts never take room from the traces.
+    if app.focus == Some(Panel::Processor) {
+        let clocks = cpu.threads.iter().filter_map(|t| t.mhz);
+        let [a, b, c] = cpu.load_avg;
+        let mut list = vec![
+            ("CORES", cpu.cores.to_string()),
+            ("THREADS", cpu.threads.len().to_string()),
+            (
+                "FASTEST THREAD",
+                clocks
+                    .max_by(f64::total_cmp)
+                    .map_or("N/A".into(), |m| format!("{:.2} GHZ", m / 1000.0)),
+            ),
+            ("LOAD AVG", format!("{a:.2} {b:.2} {c:.2}")),
+        ];
+        if cpu.l3_bytes > 0 {
+            list.insert(2, ("L3 CACHE", format!("{} MB", cpu.l3_bytes >> 20)));
+        }
+        let needed = fact_rows(rows.0.width, list.len());
+        if usize::from(rows.left()) > cpu.threads.len() + usize::from(needed) {
+            facts(buf, rows.bottom(needed), &list);
+            rows.bottom(1);
         }
     }
-    footer_facts(buf, &mut rows, &list);
-    percent_graph(buf, rows.0, "LOAD", &app.history.cpu);
+    seismograph::draw(buf, rows.0, &app.history);
 }
 
 fn graphics(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
@@ -557,6 +539,14 @@ fn filesystem(buf: &mut Buffer, row: Rect, fs: &crate::collect::Filesystem) {
 /// Small windows: one line per reading, no frames.
 pub fn compact(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot) {
     let mut rows = Rows(area);
+    let row = rows.top(1);
+    let load = format!("{:.0} %", now.cpu.load);
+    put_right(buf, row, 6, 0, &load, value());
+    let paper = Rect {
+        width: row.width.saturating_sub(7),
+        ..row
+    };
+    seismograph::total(buf, paper, &app.history);
     let mut line = |label: &str, value: Option<f64>, color: Color| {
         if let Some(v) = value
             && rows.left() > 0
@@ -567,7 +557,6 @@ pub fn compact(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot) {
     let gpu = now.gpu.as_ref();
     let mem = percent(now.mem.total - now.mem.available, now.mem.total);
     let root = now.storage.filesystems.iter().find(|f| f.mount == "/");
-    line("CPU", Some(now.cpu.load), GREEN);
     line("GPU", gpu.and_then(|g| g.load), GREEN);
     line("MEM", Some(mem), level(Level::of(mem, MEM_USED)));
     let disk = root.map(|f| percent(f.used, f.total));

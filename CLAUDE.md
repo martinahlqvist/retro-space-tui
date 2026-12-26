@@ -32,7 +32,7 @@ hands them to `App::handle`, draws a frame from `&App` and waits for a key.
 - `ui/mod.rs`: `render`, header, footer, and the tests that draw whole screens.
 - `ui/layout.rs`: which panels fit and where.
 - `ui/panels.rs`: contents of each panel, and `compact` for small windows. The radar is in
-  `ui/radar.rs`.
+  `ui/radar.rs`, the processor's traces and their marks in `ui/seismograph.rs`.
 - `ui/widgets.rs`: drawing primitives. `ui/theme.rs`: all colors.
 
 ## Rules

@@ -1,6 +1,7 @@
 mod layout;
 mod panels;
 mod radar;
+mod seismograph;
 mod theme;
 mod widgets;
 
