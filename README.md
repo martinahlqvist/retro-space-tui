@@ -101,7 +101,17 @@ cargo test
 | `t` | Temperatures | processor, graphics processor, memory and drives |
 
 The key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
-and other motion on or off and `q` quits.
+and other motion on or off and `q` quits. `c` changes color: green, blue or amber.
+
+The panel and the color can also be chosen from the start, for example to have different
+panels in different terminal windows:
+
+```sh
+retro-space-tui --view processor --color blue
+retro-space-tui --view t --color amber
+```
+
+`--view` takes the key of the panel or its name, which `--help` lists.
 
 The processor panel works like a seismograph. Each thread has a trace that moves to the
 left, with one mark per second:

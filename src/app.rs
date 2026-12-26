@@ -59,6 +59,48 @@ impl Panel {
             _ => char::from(b'1' + self as u8),
         }
     }
+
+    /// The name on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Panel::Processor => "processor",
+            Panel::Graphics => "graphics",
+            Panel::Memory => "memory",
+            Panel::Network => "network",
+            Panel::Storage => "storage",
+            Panel::Processes => "processes",
+            Panel::Log => "log",
+            Panel::Connections => "connections",
+            Panel::Interfaces => "interfaces",
+            Panel::Temperatures => "temperatures",
+        }
+    }
+}
+
+/// The color of the phosphor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Scheme {
+    #[default]
+    Green,
+    Blue,
+    Amber,
+}
+
+impl Scheme {
+    pub const ALL: [Scheme; 3] = [Scheme::Green, Scheme::Blue, Scheme::Amber];
+
+    /// The name on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Scheme::Green => "green",
+            Scheme::Blue => "blue",
+            Scheme::Amber => "amber",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -147,6 +189,7 @@ pub struct App {
     pub focus: Option<Panel>,
     pub sort: Sort,
     pub blinking: bool,
+    pub scheme: Scheme,
     pub quit: bool,
     started: Instant,
     last_sample: Instant,
@@ -173,6 +216,7 @@ impl App {
             focus: None,
             sort: Sort::Load,
             blinking: true,
+            scheme: Scheme::default(),
             quit: false,
             started: now,
             last_sample: now,

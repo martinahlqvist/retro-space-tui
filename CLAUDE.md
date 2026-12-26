@@ -29,6 +29,7 @@ hands them to `App::handle`, draws a frame from `&App` and waits for a key.
 
 - `app.rs`: all state between frames: history, alarms and their limits, focus, sorting, and
   the timing of everything that moves.
+- `args.rs`: the command line, `--view` and `--color`.
 - `ui/mod.rs`: `render`, header, footer, and the tests that draw whole screens.
 - `ui/layout.rs`: which panels fit and where.
 - `ui/panels.rs`: contents of each panel, and `compact` for small windows. The radar is in
@@ -47,7 +48,8 @@ hands them to `App::handle`, draws a frame from `&App` and waits for a key.
   `saturating_sub` for `u16` widths. Panels that do not fit are left out, not squeezed.
 - **Motion obeys `b`.** Use `App::blink`, `flicker`, `sweep` and `typed`, which stand still
   when `app.blinking` is false. Do not read the clock for animation elsewhere.
-- **Colors come from `theme.rs`**: green for normal, white for live values, yellow for
+- **Colors come from `theme.rs`**. Draw in the green scheme, `tint` then changes the finished
+  screen to blue or amber. In green: green for normal, white for live values, yellow for
   caution, red for warning.
 - Text on the screen is English in capitals, except names and log messages from the machine.
 - Must work on machines unlike this one: no NVIDIA card, virtual machines, routers with many
@@ -66,6 +68,7 @@ A panel: the compiler points out most places after a new variant in `Panel`, but
 - `total` in `ui::render`. Graphics and Interfaces share a place, hence the `- 2`.
 - A `no_size_panics_*` test in `ui/mod.rs`.
 - `HELP` in `main.rs` and the tables in the README.
+- The name in `Panel::name` must also be in `HELP`, which a test checks.
 - `Panel::key`. Keys 1 to 9 are all taken, so a new panel needs a letter, as `T`. The letters
   in `on_key` in `main.rs` are matched first.
 

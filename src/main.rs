@@ -1,4 +1,5 @@
 mod app;
+mod args;
 mod collect;
 mod connections;
 mod journal;
@@ -11,6 +12,7 @@ use std::{
 };
 
 use app::{App, Message, Panel};
+use args::Action;
 use collect::Collector;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -23,32 +25,40 @@ const TYPING_FRAME: Duration = Duration::from_millis(20);
 const HELP: &str = "\
 System monitor with the look of a 1970s science fiction terminal.
 
-Usage: retro-space-tui [--help | --version]
+Usage: retro-space-tui [--view PANEL] [--color COLOR]
+       retro-space-tui [--help | --version]
+
+Options:
+  --view    start with one panel in full, given by its key or its name:
+            processor, graphics, memory, network, storage, processes,
+            log, connections, interfaces or temperatures
+  --color   green (default), blue or amber
 
 Keys:
   1-9, t    show one panel in full (same key again: back)
   0, Esc    show all panels
   s         sort processes by load or by memory
   l         log: all messages or only warnings and errors
+  c         next color: green, blue, amber
   b         blinking and other motion on or off
   q         quit";
 
 fn main() -> std::io::Result<()> {
-    match std::env::args().nth(1).as_deref() {
-        None => {}
-        Some("-h" | "--help") => {
+    let options = match args::parse(std::env::args().skip(1)) {
+        Ok(Action::Run(options)) => options,
+        Ok(Action::Help) => {
             println!("{HELP}");
             return Ok(());
         }
-        Some("-V" | "--version") => {
+        Ok(Action::Version) => {
             println!("retro-space-tui {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some(other) => {
-            eprintln!("retro-space-tui: unknown argument '{other}', see --help");
+        Err(problem) => {
+            eprintln!("retro-space-tui: {problem}, see --help");
             std::process::exit(2);
         }
-    }
+    };
 
     // Collecting runs on its own thread so that a slow driver never freezes the screen.
     let (tx, rx) = mpsc::channel();
@@ -69,6 +79,8 @@ fn main() -> std::io::Result<()> {
 
     ratatui::run(|terminal| {
         let mut app = App::new();
+        app.focus = options.view;
+        app.scheme = options.scheme;
         while !app.quit {
             rx.try_iter().for_each(|m| app.handle(m));
             terminal.draw(|frame| ui::draw(frame, &app))?;
@@ -94,6 +106,7 @@ fn on_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('q' | 'Q') => app.quit = true,
         KeyCode::Char('s' | 'S') => app.toggle_sort(),
         KeyCode::Char('l' | 'L') => app.only_warnings = !app.only_warnings,
+        KeyCode::Char('c' | 'C') => app.scheme = app.scheme.next(),
         KeyCode::Char('b' | 'B') => app.blinking = !app.blinking,
         KeyCode::Char('0') | KeyCode::Esc => app.focus = None,
         KeyCode::Char(c) => {

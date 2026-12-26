@@ -25,6 +25,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
 }
 
 fn render(buf: &mut Buffer, app: &App) {
+    paint(buf, app);
+    tint(buf, app.scheme);
+}
+
+fn paint(buf: &mut Buffer, app: &App) {
     let area = buf.area;
     buf.set_style(area, Style::new().fg(GREEN).bg(BLACK));
     let Some(now) = &app.now else {
@@ -124,8 +129,6 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel], total: usize)
         &text,
         fg(if color == GREEN { DIM } else { color }),
     );
-    let cursor = if app.blink() { "█" } else { " " };
-    put_right(buf, row, x + 1, 0, cursor, fg(WHITE));
     let panel = if app.focus.is_some() {
         "0 ALL PANELS"
     } else {
@@ -142,6 +145,7 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel], total: usize)
         (shown.contains(&Panel::Processes), "S SORT", DIM),
         (shown.contains(&Panel::Log), "L LOG LEVEL", DIM),
         (true, "B BLINK", DIM),
+        (true, "C COLOR", DIM),
     ]
     .into_iter()
     .filter(|(wanted, ..)| *wanted)
@@ -156,7 +160,8 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel], total: usize)
         hints.push(quit);
     }
     let width: u16 = hints.iter().map(|(t, _)| t.len() as u16 + 3).sum();
-    let mut x = row.width.saturating_sub(width + 1);
+    // The last one has no gap after it, only one cell of air.
+    let mut x = row.width.saturating_sub(width.saturating_sub(2));
     for (text, color) in hints {
         x = put(buf, row, x, 0, text, fg(color)) + 3;
     }
@@ -175,7 +180,7 @@ fn uptime(secs: u64) -> String {
 mod tests {
     use super::*;
     use crate::{
-        app::Message,
+        app::{Message, Scheme},
         collect::*,
         connections::{Connections, Peer},
         journal::LogLine,
@@ -338,6 +343,32 @@ mod tests {
     #[test]
     fn no_size_panics_temperatures() {
         draw_all_sizes(Some(Panel::Temperatures));
+    }
+
+    #[test]
+    fn a_scheme_replaces_all_green_but_no_text() {
+        let mut app = app(false);
+        app.blinking = false;
+        app.log.clear();
+        let mut screen = |scheme| {
+            app.scheme = scheme;
+            let mut buf = Buffer::empty(Rect::new(0, 0, 160, 45));
+            render(&mut buf, &app);
+            buf
+        };
+        let green = screen(Scheme::Green);
+        for scheme in [Scheme::Blue, Scheme::Amber] {
+            let other = screen(scheme);
+            for (a, b) in green.content.iter().zip(&other.content) {
+                for color in [b.fg, b.bg] {
+                    let changed = [BLACK, FAINT, DIM, GREEN, BRIGHT, WHITE];
+                    assert!(!changed.contains(&color), "{scheme:?} {color:?}");
+                }
+                // The clock may have moved on between the two.
+                let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+                assert!(a.symbol() == b.symbol() || digits(a.symbol()));
+            }
+        }
     }
 
     #[test]
