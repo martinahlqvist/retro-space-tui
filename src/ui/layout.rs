@@ -12,6 +12,8 @@ const THREE_COLUMNS: u16 = 150;
 const LOG_FROM: u16 = 34;
 /// Below this two columns leave the connections out, they would crowd the graphs.
 const RADAR_FROM: u16 = 48;
+/// Height from which the processor panel makes way for the temperatures below it.
+const TEMPERATURES_FROM: u16 = 12;
 const LOG_HEIGHT: (u16, u16) = (7, 20);
 
 pub fn is_compact(area: Rect) -> bool {
@@ -30,6 +32,7 @@ fn size(panel: Panel) -> (u16, u16) {
         Panel::Log => (6, 4),
         Panel::Connections => (8, 6),
         Panel::Interfaces => (5, 4),
+        Panel::Temperatures => (4, 0),
     }
 }
 
@@ -99,8 +102,26 @@ pub fn arrange(width: u16, body: Rect, second: Option<Panel>) -> Vec<(Panel, Rec
             });
             stack(&present.collect::<Vec<_>>(), area)
         })
+        .flat_map(with_temperatures)
         .chain(log.map(|area| (Log, area)))
         .collect()
+}
+
+/// The temperatures have no place of their own in the columns, but borrow from the processor.
+fn with_temperatures((panel, area): (Panel, Rect)) -> Vec<(Panel, Rect)> {
+    if panel != Panel::Processor || area.height < TEMPERATURES_FROM {
+        return vec![(panel, area)];
+    }
+    let height = area.height - size(Panel::Temperatures).0;
+    let below = Rect {
+        y: area.y + height,
+        height: area.height - height,
+        ..area
+    };
+    vec![
+        (panel, Rect { height, ..area }),
+        (Panel::Temperatures, below),
+    ]
 }
 
 fn stack(panels: &[Panel], area: Rect) -> Vec<(Panel, Rect)> {
@@ -147,9 +168,9 @@ mod tests {
             (80, 34, 7),
             (100, 34, 7),
             (80, 42, 8),
-            (100, 48, 8),
-            (150, 34, 8),
-            (240, 70, 8),
+            (100, 48, 9),
+            (150, 34, 9),
+            (240, 70, 9),
         ] {
             assert_eq!(panels(w, h).len(), count, "{w}x{h}");
         }
@@ -161,7 +182,8 @@ mod tests {
     fn without_graphics_the_others_fill_the_space() {
         for (w, h) in [(80, 37), (100, 40), (150, 34)] {
             let shown = arrange(w, Rect::new(0, 1, w, h), None);
-            assert_eq!(shown.len(), 7, "{w}x{h}");
+            let own_place = shown.iter().filter(|(p, _)| *p != Panel::Temperatures);
+            assert_eq!(own_place.count(), 7, "{w}x{h}");
             assert!(shown.iter().all(|(p, _)| *p != Panel::Graphics));
             assert!(shown.iter().any(|(_, a)| a.right() == w && a.y == 1));
         }

@@ -61,12 +61,13 @@ For an alarm also a limit and a `check` in `alarms` in `app.rs`.
 
 A panel: the compiler points out most places after a new variant in `Panel`, but not these:
 
-- `Panel::ALL`, in the same order as the enum, since the number is the position.
+- `Panel::ALL`, in the same order as the enum, since the number key is the position.
 - The columns in `layout::arrange`, and the panel counts in the layout tests.
 - `total` in `ui::render`. Graphics and Interfaces share a place, hence the `- 2`.
 - A `no_size_panics_*` test in `ui/mod.rs`.
 - `HELP` in `main.rs` and the tables in the README.
-- Keys 1 to 9 are all taken, so a tenth panel needs another kind of key in `on_key`.
+- `Panel::key`. Keys 1 to 9 are all taken, so a new panel needs a letter, as `T`. The letters
+  in `on_key` in `main.rs` are matched first.
 
 ## Easy to get wrong
 

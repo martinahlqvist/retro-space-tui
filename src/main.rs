@@ -26,7 +26,7 @@ System monitor with the look of a 1970s science fiction terminal.
 Usage: retro-space-tui [--help | --version]
 
 Keys:
-  1-9       show one panel in full (same key again: back)
+  1-9, t    show one panel in full (same key again: back)
   0, Esc    show all panels
   s         sort processes by load or by memory
   l         log: all messages or only warnings and errors
@@ -99,7 +99,7 @@ fn on_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char(c) => {
             if let Some(panel) = Panel::ALL
                 .into_iter()
-                .find(|p| c.to_digit(10) == Some(p.number() as u32))
+                .find(|p| c.to_ascii_uppercase() == p.key())
             {
                 app.focus = (app.focus != Some(panel)).then_some(panel);
             }

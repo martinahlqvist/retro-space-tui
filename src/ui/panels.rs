@@ -10,7 +10,10 @@ use ratatui::{
 
 use super::{radar, seismograph, theme::*, widgets::*};
 use crate::{
-    app::{App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_USED, Panel, Sort, percent},
+    app::{
+        App, CPU_TEMP, DISK_TEMP, DISK_USED, GPU_TEMP, Level, MEM_TEMP, MEM_USED, Panel, Sort,
+        percent,
+    },
     collect::{Interface, Kind, Snapshot},
     journal::{ERROR, WARNING},
 };
@@ -21,13 +24,24 @@ const ACTIVE: f64 = 1000.0;
 const NEW: f64 = 5.0;
 /// Smallest full scale of a rate graph, so that background noise stays small.
 const RATE_SCALE: f64 = 100_000.0;
+/// Room for the name of a drive, such as NVME0N1.
+const TEMPERATURE_WIDTH: u16 = 7;
+/// Height from which the temperatures in full have bars: frame, five steps, label and value.
+const BARS_FROM: u16 = 9;
+const BAR_WIDTH: u16 = 12;
+const SCALE_WIDTH: u16 = 5;
 
-pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Panel) {
-    let alarm = app.panel_level(panel);
+/// `gathered` is true if the temperatures are on the screen in a panel of their own.
+pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Panel, gathered: bool) {
+    let alarm = match panel {
+        // The alarms belong to the parts that are too warm.
+        Panel::Temperatures => highest_level(now),
+        _ => app.panel_level(panel),
+    };
     let busy = match panel {
         Panel::Processor => now.cpu.load > 50.0,
         Panel::Graphics => now.gpu.as_ref().and_then(|g| g.load) > Some(50.0),
-        Panel::Memory => false,
+        Panel::Memory | Panel::Temperatures => false,
         Panel::Log => app.log_active(),
         Panel::Interfaces => now.interfaces.iter().any(|i| i.rx + i.tx > ACTIVE),
         Panel::Connections => app
@@ -83,19 +97,24 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
             let down = now.interfaces.len() - up;
             ("ALL INTERFACES", format!("{up} UP  {down} DOWN"))
         }
+        Panel::Temperatures => ("TEMPERATURES", String::new()),
         Panel::Processes => ("PROCESSES", format!("{} TOTAL", now.processes.len())),
     };
     let foot = (panel == Panel::Processor).then(|| {
+        let load = format!("LOAD {:.0} %", now.cpu.load);
+        if gathered {
+            return load;
+        }
         let temp = now.cpu.temp.map_or("N/A".into(), |t| format!("{t:.0} °C"));
-        format!("LOAD {:.0} %  TEMP {temp}", now.cpu.load)
+        format!("{load}  TEMP {temp}")
     });
     let inner = Frame {
-        number: panel.number(),
+        key: panel.key(),
         title,
         model: &model,
         color: level(alarm),
         lamp,
-        foot: foot.as_deref(),
+        foot: foot.as_deref().map(|text| (text, "1 MARK = 1 S")),
     }
     .draw(buf, area);
     let rows = Rows(inner);
@@ -109,7 +128,153 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot, panel: Pane
         Panel::Log => log(buf, rows, app),
         Panel::Interfaces => interfaces(buf, rows, app, now),
         Panel::Connections => radar::draw(buf, inner, app),
+        Panel::Temperatures => temperatures(buf, inner, app, now),
     }
+}
+
+/// Label, temperature and limits.
+type Temperature = (String, Option<f64>, (f64, f64));
+
+/// One for each part, and one for each drive as long as there are no more than `room` in all.
+fn temperature_list(now: &Snapshot, room: usize) -> Vec<Temperature> {
+    let mut list = vec![
+        ("CPU".to_owned(), now.cpu.temp, CPU_TEMP),
+        (
+            "VGA".to_owned(),
+            now.gpu.as_ref().and_then(|g| g.temp),
+            GPU_TEMP,
+        ),
+        ("RAM".to_owned(), now.mem.temp, MEM_TEMP),
+    ];
+    let drives = &now.storage.drives;
+    if drives.len() > 1 && list.len() + drives.len() <= room {
+        list.extend(
+            drives
+                .iter()
+                .map(|d| (d.name.to_uppercase(), d.temp, DISK_TEMP)),
+        );
+    } else if !drives.is_empty() {
+        let label = if drives.len() > 1 { "DISKS" } else { "DISK" };
+        let highest = drives.iter().filter_map(|d| d.temp).max_by(f64::total_cmp);
+        list.push((label.to_owned(), highest, DISK_TEMP));
+    }
+    list
+}
+
+fn highest_level(now: &Snapshot) -> Level {
+    temperature_list(now, 0)
+        .into_iter()
+        .filter_map(|(_, temp, limits)| Some(Level::of(temp?, limits)))
+        .max()
+        .unwrap_or_default()
+}
+
+/// The value in brackets, in the color of its alarm level.
+fn bracketed(buf: &mut Buffer, cell: Rect, y: u16, temp: Option<f64>, limits: (f64, f64)) {
+    let (text, color) = match temp.map(|t| (t, Level::of(t, limits))) {
+        Some((t, Level::Normal)) => (format!("{t:.0}C"), value()),
+        Some((t, high)) => (format!("{t:.0}C"), value().fg(level(high))),
+        None => ("--".to_owned(), fg(DIM)),
+    };
+    let x = put(buf, cell, centered(cell, text.len() + 2), y, "[", fg(DIM));
+    let x = put(buf, cell, x, y, &text, color);
+    put(buf, cell, x, y, "]", fg(DIM));
+}
+
+fn centered(cell: Rect, len: usize) -> u16 {
+    cell.width.saturating_sub(len as u16) / 2
+}
+
+/// Side by side, each below its label. In full there are also bars, if the height allows.
+fn temperatures(buf: &mut Buffer, area: Rect, app: &App, now: &Snapshot) {
+    screen(buf, area);
+    let bars = app.focus.is_some() && area.height >= BARS_FROM;
+    let scale = if bars { SCALE_WIDTH.min(area.width) } else { 0 };
+    let room = Rect {
+        x: area.x + scale,
+        width: area.width - scale,
+        ..area
+    };
+    let fits = usize::from((room.width + 2) / (TEMPERATURE_WIDTH + 2));
+    let list = temperature_list(now, fits);
+    let cells = split_columns(room, list.len() as u16);
+    // Label and value are below the bars, or in the middle of the panel without them.
+    let y = if bars {
+        area.height - 2
+    } else {
+        area.height.saturating_sub(2) / 2
+    };
+    if bars {
+        temperature_scale(buf, Rect { height: y, ..area });
+    }
+    for ((label, temp, limits), cell) in list.into_iter().zip(cells) {
+        if bars {
+            temperature_bar(buf, Rect { height: y, ..cell }, temp);
+        }
+        put(buf, cell, centered(cell, label.len()), y, &label, fg(GREEN));
+        bracketed(buf, cell, y + 1, temp, limits);
+    }
+}
+
+/// The color of the scale from 0 to 100 °C. The alarms have limits of their own.
+fn temperature_color(degrees: f64) -> Color {
+    match degrees {
+        d if d <= 50.0 => GREEN,
+        d if d <= 70.0 => YELLOW,
+        d if d <= 80.0 => ORANGE,
+        _ => RED,
+    }
+}
+
+/// How many of the `steps` of a bar are lit. Anything above zero lights the first.
+fn lit_steps(temp: f64, steps: u16) -> u16 {
+    let lit = (temp.clamp(0.0, 100.0) / 100.0 * f64::from(steps)).round() as u16;
+    lit.max(u16::from(temp > 0.0))
+}
+
+/// Numbers to the left of the bars, level with the steps they belong to.
+fn temperature_scale(buf: &mut Buffer, area: Rect) {
+    let steps = area.height - 2;
+    let between = if steps >= 10 { 10 } else { 50 };
+    let column = Rect {
+        width: SCALE_WIDTH - 1,
+        ..area
+    };
+    for degrees in (0..=100).step_by(between) {
+        let step = (degrees as u16 * steps).div_ceil(100);
+        let row = area.height - 1 - step;
+        put_right(buf, column, 0, row, &degrees.to_string(), fg(DIM));
+    }
+}
+
+/// A square frame with one step per row. All steps are faintly visible, as in the meters.
+fn temperature_bar(buf: &mut Buffer, cell: Rect, temp: Option<f64>) {
+    let width = cell.width.min(BAR_WIDTH);
+    let bar = Rect {
+        x: cell.x + (cell.width - width) / 2,
+        width,
+        ..cell
+    };
+    if width < 3 {
+        return;
+    }
+    let inside = usize::from(width) - 2;
+    let edge = "─".repeat(inside);
+    put(buf, bar, 0, 0, &format!("┌{edge}┐"), fg(DIM));
+    let steps = bar.height - 2;
+    let lit = lit_steps(temp.unwrap_or(0.0), steps);
+    for step in 1..=steps {
+        let y = steps + 1 - step;
+        let color = if step <= lit {
+            temperature_color(f64::from(step) * 100.0 / f64::from(steps))
+        } else {
+            FAINT
+        };
+        put(buf, bar, 0, y, "│", fg(DIM));
+        put(buf, bar, 1, y, &"▄".repeat(inside), fg(color));
+        put(buf, bar, width - 1, y, "│", fg(DIM));
+    }
+    put(buf, bar, 0, steps + 1, &format!("└{edge}┘"), fg(DIM));
 }
 
 fn processor(buf: &mut Buffer, mut rows: Rows, app: &App, now: &Snapshot) {
@@ -733,5 +898,30 @@ mod tests {
         assert_eq!(bytes(1500.0), "1.5 KB");
         assert_eq!(bytes(999_900.0), "1.0 MB");
         assert_eq!(bytes(1.0002e12), "1.0 TB");
+    }
+
+    #[test]
+    fn the_temperature_scale_changes_color_at_its_steps() {
+        for (degrees, color) in [
+            (10.0, GREEN),
+            (50.0, GREEN),
+            (60.0, YELLOW),
+            (70.0, YELLOW),
+            (80.0, ORANGE),
+            (90.0, RED),
+            (100.0, RED),
+        ] {
+            assert_eq!(temperature_color(degrees), color, "{degrees}");
+        }
+    }
+
+    #[test]
+    fn temperature_bars_stay_within_their_frame() {
+        assert_eq!(lit_steps(0.0, 10), 0);
+        assert_eq!(lit_steps(2.0, 10), 1);
+        assert_eq!(lit_steps(42.0, 10), 4);
+        assert_eq!(lit_steps(100.0, 10), 10);
+        assert_eq!(lit_steps(130.0, 10), 10);
+        assert_eq!(lit_steps(-5.0, 10), 0);
     }
 }

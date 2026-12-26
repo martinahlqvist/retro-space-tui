@@ -47,13 +47,15 @@ fn render(buf: &mut Buffer, app: &App) {
     // The panel that was not chosen does not count as hidden.
     let total = Panel::ALL.len() - 2 + usize::from(second.is_some());
     if let Some(panel) = app.focus.filter(|_| area.height >= 6) {
-        panels::draw(buf, rows.0, app, now, panel);
+        panels::draw(buf, rows.0, app, now, panel, false);
         shown.push(panel);
     } else if layout::is_compact(area) {
         panels::compact(buf, rows.0, app, now);
     } else {
-        for (panel, rect) in layout::arrange(area.width, rows.0, second) {
-            panels::draw(buf, rect, app, now, panel);
+        let arranged = layout::arrange(area.width, rows.0, second);
+        let gathered = arranged.iter().any(|(p, _)| *p == Panel::Temperatures);
+        for (panel, rect) in arranged {
+            panels::draw(buf, rect, app, now, panel, gathered);
             shown.push(panel);
         }
     }
@@ -127,7 +129,7 @@ fn footer(buf: &mut Buffer, row: Rect, app: &App, shown: &[Panel], total: usize)
     let panel = if app.focus.is_some() {
         "0 ALL PANELS"
     } else {
-        "1-9 PANEL"
+        "1-9 T PANEL"
     };
     // In order of importance, as many as there is room for.
     let hidden = format!("{} HIDDEN", total.saturating_sub(shown.len()));
@@ -334,6 +336,11 @@ mod tests {
     }
 
     #[test]
+    fn no_size_panics_temperatures() {
+        draw_all_sizes(Some(Panel::Temperatures));
+    }
+
+    #[test]
     fn alarms_are_named_at_every_ordinary_size() {
         let app = app(true);
         for (w, h) in [(40, 10), (80, 24), (120, 35), (200, 60)] {
@@ -358,6 +365,35 @@ mod tests {
         ] {
             assert!(screen.contains(title), "{title}");
         }
+    }
+
+    #[test]
+    fn temperatures_are_gathered_below_the_processor() {
+        let screen = text(&app(false), 160, 45);
+        assert!(screen.contains("[40C]"));
+        assert!(screen.contains("[--]"));
+        assert!(!text(&app(false), 80, 24).contains("[40C]"));
+        let mut app = app(false);
+        app.focus = Some(Panel::Temperatures);
+        assert!(text(&app, 80, 24).contains("[40C]"));
+    }
+
+    #[test]
+    fn drives_that_do_not_fit_show_the_highest_temperature() {
+        let mut app = app(false);
+        let drive = |name: &str, temp| Drive {
+            name: name.into(),
+            temp: Some(temp),
+        };
+        let drives = &mut app.now.as_mut().unwrap().storage.drives;
+        *drives = vec![drive("sda", 31.0), drive("sdb", 33.0)];
+        let screen = text(&app, 160, 45);
+        assert!(screen.contains("SDA") && screen.contains("[31C]") && screen.contains("[33C]"));
+        let drives = &mut app.now.as_mut().unwrap().storage.drives;
+        drives.extend(["sdc", "sdd", "sde"].map(|name| drive(name, 35.0)));
+        let screen = text(&app, 160, 45);
+        assert!(screen.contains("DISKS") && screen.contains("[35C]"));
+        assert!(!screen.contains("SDA"));
     }
 
     #[test]

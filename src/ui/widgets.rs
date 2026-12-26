@@ -75,13 +75,14 @@ impl Rows {
 }
 
 pub struct Frame<'a> {
-    pub number: usize,
+    /// The key that shows the panel in full.
+    pub key: char,
     pub title: &'a str,
     pub model: &'a str,
     pub color: Color,
     pub lamp: Color,
-    /// Readings for the lower edge. The frame then has solid bars above and below.
-    pub foot: Option<&'a str>,
+    /// Text at both ends of the lower edge.
+    pub foot: Option<(&'a str, &'a str)>,
 }
 
 impl Frame<'_> {
@@ -91,22 +92,10 @@ impl Frame<'_> {
         if w < 4 || h < 2 {
             return Rect { height: 0, ..area };
         }
-        let edge = if self.color == GREEN { DIM } else { self.color };
-        let line = fg(edge);
-        // Text on a solid bar, which is dark green or the color of an alarm.
-        let on_bar = |color| {
-            let color = if edge == DIM { color } else { BLACK };
-            fg(color).bg(edge)
-        };
-        let solid = self.foot.is_some();
+        let line = fg(if self.color == GREEN { DIM } else { self.color });
         let bar = "─".repeat(w as usize);
-        for y in [0, h - 1] {
-            if solid {
-                put(buf, area, 0, y, &" ".repeat(w as usize), on_bar(WHITE));
-            } else {
-                put(buf, area, 0, y, &bar, line);
-            }
-        }
+        put(buf, area, 0, 0, &bar, line);
+        put(buf, area, 0, h - 1, &bar, line);
         for y in 1..h - 1 {
             put(buf, area, 0, y, "│", line);
             put(buf, area, w - 1, y, "│", line);
@@ -122,9 +111,7 @@ impl Frame<'_> {
             (0, h - 1, "┗━"),
             (w - 2, h - 1, "━┛"),
         ] {
-            if !solid {
-                put(buf, area, x, y, c, corner);
-            }
+            put(buf, area, x, y, c, corner);
         }
         let head = Rect {
             x: area.x + 2,
@@ -132,9 +119,7 @@ impl Frame<'_> {
             height: 1,
             ..area
         };
-        let text = |color| if solid { on_bar(color) } else { fg(color) };
-        let number = format!(" {} ", self.number);
-        let x = put(buf, head, 0, 0, &number, text(YELLOW));
+        let x = put(buf, head, 0, 0, &format!(" {} ", self.key), fg(YELLOW));
         let x = put(
             buf,
             head,
@@ -155,16 +140,16 @@ impl Frame<'_> {
             model = model.split_once(' ').map_or("", |(_, rest)| rest);
         }
         if !model.is_empty() {
-            put(buf, name, x, 0, &format!(" {model} "), text(WHITE));
+            put(buf, name, x, 0, &format!(" {model} "), fg(WHITE));
         }
         put_right(buf, head, x, 0, " ■ ", fg(self.lamp));
-        if let Some(foot) = self.foot {
+        if let Some((left, right)) = self.foot {
             let row = Rect {
-                y: area.y + h - 1,
+                y: area.bottom() - 1,
                 ..head
             };
-            let x = put(buf, row, 1, 0, foot, text(WHITE));
-            put_right(buf, row, x + 2, 0, "1 MARK = 1 S ", text(BRIGHT));
+            let x = put(buf, row, 0, 0, &format!(" {left} "), fg(WHITE));
+            put_right(buf, row, x + 1, 0, &format!(" {right} "), fg(DIM));
         }
         Rect::new(area.x + 2, area.y + 1, w - 4, h - 2)
     }
@@ -357,7 +342,7 @@ mod tests {
         let area = Rect::new(0, 0, 50, 3);
         let mut buf = Buffer::empty(area);
         Frame {
-            number: 2,
+            key: '2',
             title: "GRAPHICS PROCESSOR",
             model: "NVIDIA GEFORCE RTX 2060",
             color: GREEN,

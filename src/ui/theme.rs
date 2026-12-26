@@ -12,6 +12,8 @@ pub const GREEN: Color = Color::Rgb(64, 212, 112);
 pub const BRIGHT: Color = Color::Rgb(152, 255, 180);
 pub const WHITE: Color = Color::Rgb(238, 255, 243);
 pub const YELLOW: Color = Color::Rgb(255, 212, 84);
+/// Between caution and warning on the temperature scale.
+pub const ORANGE: Color = Color::Rgb(255, 146, 56);
 pub const RED: Color = Color::Rgb(255, 92, 70);
 /// The line in all graphs. Any color works here, such as `Color::Rgb(74, 144, 217)` for blue.
 pub const GRAPH: Color = GREEN;

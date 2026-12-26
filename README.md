@@ -98,8 +98,9 @@ cargo test
 | `7` | System log | the systemd journal since boot, and failed services |
 | `8` | Connections | radar of the machines you have open TCP connections to |
 | `9` | All interfaces | state, link speed and traffic of every network interface |
+| `t` | Temperatures | processor, graphics processor, memory and drives |
 
-A number key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
+The key shows that panel in full. `0` or `Esc` goes back, `b` turns blinking
 and other motion on or off and `q` quits.
 
 The processor panel works like a seismograph. Each thread has a trace that moves to the
@@ -117,6 +118,14 @@ left, with one mark per second:
 If the threads do not fit they are put in two columns, or neighbours are merged and show
 the highest load among them, such as `C00-01`. In the smallest spaces there is one trace
 for the whole processor. The panel in full also shows cores, cache, clock and load average.
+
+The temperatures are below the processor panel if there is height to spare, and can
+always be opened with `t`, which also shows bars from 0 to 100 °C. The bars are green up
+to 50, yellow up to 70, orange up to 80 and then red. The alarms have limits of their
+own. `VGA` is the graphics processor. All fixed drives are shown. Drives that do not fit
+side by side share a box with the highest value. `--` means that there is no sensor.
+Memory modules often lack one, or need the kernel module `jc42` (DDR4) or `spd5118`
+(DDR5). SATA drives need `drivetemp`.
 
 `s` sorts the processes by load or by memory. Load is the share of the whole
 processor, so the list adds up to the load in panel 1. `top` instead counts one

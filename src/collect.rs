@@ -74,6 +74,8 @@ pub struct Mem {
     pub cached: u64,
     pub swap_total: u64,
     pub swap_free: u64,
+    /// The warmest module. Many have no sensor.
+    pub temp: Option<f64>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,6 +116,15 @@ pub struct Storage {
     pub read: f64,
     pub write: f64,
     pub filesystems: Vec<Filesystem>,
+    /// All drives, by name.
+    pub drives: Vec<Drive>,
+}
+
+/// A physical drive, whether it is in use or not.
+#[derive(Clone, Default)]
+pub struct Drive {
+    pub name: String,
+    pub temp: Option<f64>,
 }
 
 #[derive(Clone, Default)]
@@ -167,7 +178,10 @@ pub struct Collector {
     host: Host,
     cpu: Cpu,
     cpu_temp: Option<PathBuf>,
+    mem_temps: Vec<PathBuf>,
     disk: Option<Disk>,
+    /// Name and sensor of every drive.
+    drives: Vec<(String, Option<PathBuf>)>,
     users: HashMap<u32, String>,
     last: Counters,
 }
@@ -207,10 +221,10 @@ impl Collector {
                 l3_bytes: l3_bytes(),
                 ..Cpu::default()
             },
-            cpu_temp: hwmon_temp(
-                Path::new("/sys/class/hwmon"),
-                &["k10temp", "coretemp", "zenpower"],
-            ),
+            cpu_temp: hwmon_temps(&["k10temp", "coretemp", "zenpower"])
+                .into_iter()
+                .next(),
+            mem_temps: hwmon_temps(&["jc42", "spd5118"]),
             last: Counters {
                 at: Instant::now(),
                 cpu: cpu_times(&read("/proc/stat")),
@@ -220,6 +234,7 @@ impl Collector {
             },
             users: parse_users(&read("/etc/passwd")),
             disk,
+            drives: find_drives(Path::new("/sys/block")),
         }
     }
 
@@ -242,7 +257,15 @@ impl Collector {
             },
             cpu: self.cpu(&now),
             gpu: self.gpu(),
-            mem: parse_mem(&read("/proc/meminfo")),
+            mem: Mem {
+                temp: self
+                    .mem_temps
+                    .iter()
+                    .filter_map(number)
+                    .map(|t| t / 1000.0)
+                    .max_by(f64::total_cmp),
+                ..parse_mem(&read("/proc/meminfo"))
+            },
             connections: established(&read("/proc/net/tcp")) + established(&read("/proc/net/tcp6")),
             interfaces: self.interfaces(&now, secs),
             storage: self.storage(&now, secs),
@@ -383,6 +406,14 @@ impl Collector {
             read: rate(now.disk.0, self.last.disk.0),
             write: rate(now.disk.1, self.last.disk.1),
             filesystems,
+            drives: self
+                .drives
+                .iter()
+                .map(|(name, sensor)| Drive {
+                    name: name.clone(),
+                    temp: sensor.as_ref().and_then(number).map(|t| t / 1000.0),
+                })
+                .collect(),
         }
     }
 }
@@ -541,12 +572,16 @@ fn parse_users(passwd: &str) -> HashMap<u32, String> {
         .collect()
 }
 
-/// The first temperature of the first sensor chip with one of the given names.
-fn hwmon_temp(dir: &Path, names: &[&str]) -> Option<PathBuf> {
-    fs::read_dir(dir).ok()?.flatten().find_map(|e| {
-        let temp = e.path().join("temp1_input");
-        (names.contains(&read(e.path().join("name")).as_str()) && temp.exists()).then_some(temp)
-    })
+/// The first temperature of each sensor chip with one of the given names.
+fn hwmon_temps(names: &[&str]) -> Vec<PathBuf> {
+    fs::read_dir("/sys/class/hwmon")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| names.contains(&read(e.path().join("name")).as_str()))
+        .map(|e| e.path().join("temp1_input"))
+        .filter(|temp| temp.exists())
+        .collect()
 }
 
 fn parse_mem(info: &str) -> Mem {
@@ -562,6 +597,7 @@ fn parse_mem(info: &str) -> Mem {
         cached: get("Cached") + get("Buffers"),
         swap_total: get("SwapTotal"),
         swap_free: get("SwapFree"),
+        temp: None,
     }
 }
 
@@ -619,18 +655,39 @@ fn find_disk() -> Option<Disk> {
         .and_then(|device| drive_of(Path::new("/sys/class/block"), &device))
         .or_else(first_drive)?;
     let dir = Path::new("/sys/block").join(&name);
-    let temp = fs::read_dir(dir.join("device"))
-        .ok()?
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("hwmon"))
-        .map(|e| e.path().join("temp1_input"))
-        .find(|p| p.exists());
+    let temp = drive_temp(&dir);
     Some(Disk {
         model: read(dir.join("device/model")),
         size: number(dir.join("size")).unwrap_or(0.0) as u64 * 512,
         temp,
         name,
     })
+}
+
+/// Every fixed drive in /sys/block. Those without a `device` are volumes, not hardware.
+fn find_drives(block: &Path) -> Vec<(String, Option<PathBuf>)> {
+    let mut drives: Vec<_> = fs::read_dir(block)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|dir| dir.join("device").exists() && read(dir.join("removable")) != "1")
+        .filter_map(|dir| Some((dir.file_name()?.to_str()?.to_owned(), drive_temp(&dir))))
+        .collect();
+    drives.sort();
+    drives
+}
+
+/// NVMe drives have `device/hwmon0`, SATA drives with `drivetemp` have `device/hwmon/hwmon0`.
+fn drive_temp(drive: &Path) -> Option<PathBuf> {
+    let device = drive.join("device");
+    [device.join("hwmon"), device]
+        .iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("hwmon"))
+        .map(|e| e.path().join("temp1_input"))
+        .find(|p| p.exists())
 }
 
 /// The kernel's name of the device mounted on `/`, such as `sda2` or `dm-0`.
@@ -847,5 +904,30 @@ mod tests {
         };
         let stats = "8 0 sda 10 0 2 0 5 0 4 0 0 0 0\n8 1 sda1 1 0 1 0 1 0 1 0 0 0 0";
         assert_eq!(disk_counters(stats, Some(&disk)), (1024, 2048));
+    }
+
+    #[test]
+    fn all_fixed_drives_are_found_with_their_sensors() {
+        let block =
+            std::env::temp_dir().join(format!("retro-space-tui-drives-{}", std::process::id()));
+        for (path, text) in [
+            ("nvme0n1/device/hwmon0/temp1_input", "31850"),
+            ("sda/device/hwmon/hwmon3/temp1_input", "28000"),
+            ("sdb/device/model", "NO SENSOR"),
+            ("sdc/device/model", "USB STICK"),
+            ("sdc/removable", "1"),
+            ("dm-0/size", "1"),
+        ] {
+            let path = block.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let drives = find_drives(&block);
+        fs::remove_dir_all(&block).unwrap();
+        let found: Vec<_> = drives
+            .iter()
+            .map(|(name, sensor)| (name.as_str(), sensor.is_some()))
+            .collect();
+        assert_eq!(found, [("nvme0n1", true), ("sda", true), ("sdb", false)]);
     }
 }

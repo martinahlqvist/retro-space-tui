@@ -35,10 +35,11 @@ pub enum Panel {
     Log,
     Connections,
     Interfaces,
+    Temperatures,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 9] = [
+    pub const ALL: [Panel; 10] = [
         Panel::Processor,
         Panel::Graphics,
         Panel::Memory,
@@ -48,10 +49,15 @@ impl Panel {
         Panel::Log,
         Panel::Connections,
         Panel::Interfaces,
+        Panel::Temperatures,
     ];
 
-    pub fn number(self) -> usize {
-        self as usize + 1
+    /// The key that shows the panel in full: its place in the list, or a letter after 9.
+    pub fn key(self) -> char {
+        match self {
+            Panel::Temperatures => 'T',
+            _ => char::from(b'1' + self as u8),
+        }
     }
 }
 
@@ -78,6 +84,7 @@ impl Level {
 
 pub const CPU_TEMP: (f64, f64) = (80.0, 90.0);
 pub const GPU_TEMP: (f64, f64) = (80.0, 87.0);
+pub const MEM_TEMP: (f64, f64) = (75.0, 85.0);
 pub const DISK_TEMP: (f64, f64) = (70.0, 80.0);
 pub const MEM_USED: (f64, f64) = (85.0, 95.0);
 pub const DISK_USED: (f64, f64) = (85.0, 95.0);
@@ -381,8 +388,14 @@ fn alarms(s: &Snapshot) -> Vec<Alarm> {
     }
     let used = percent(s.mem.total - s.mem.available, s.mem.total);
     check(Panel::Memory, "MAIN MEMORY IN USE", used, MEM_USED, "%");
-    if let Some(t) = s.storage.temp {
-        check(Panel::Storage, "STORAGE TEMPERATURE", t, DISK_TEMP, "°C");
+    if let Some(t) = s.mem.temp {
+        check(Panel::Memory, "MEMORY TEMPERATURE", t, MEM_TEMP, "°C");
+    }
+    for drive in &s.storage.drives {
+        if let Some(t) = drive.temp {
+            let what = format!("{} TEMPERATURE", drive.name.to_uppercase());
+            check(Panel::Storage, &what, t, DISK_TEMP, "°C");
+        }
     }
     for fs in &s.storage.filesystems {
         let what = format!("STORAGE {} FULL TO", fs.mount);
